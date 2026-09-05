@@ -1,0 +1,30 @@
+[package]
+name = "memory-map"
+version = "0.1.0"
+description = "A private, local-first photo timeline and map"
+authors = ["Memory Map contributors"]
+edition = "2021"
+
+[lib]
+name = "memory_map_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
+kamadak-exif = "0.6"
+rayon = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+trash = "5"
+walkdir = "2"
+
+# Image decoding is otherwise extremely slow in Tauri's debug builds.
+[profile.dev.package."*"]
+opt-level = 2
