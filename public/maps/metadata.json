@@ -1,0 +1,16 @@
+{
+  "detailedMap": {
+    "file": "world-z8.pmtiles",
+    "source": "Protomaps Basemap v4 from OpenStreetMap and Natural Earth",
+    "osmReplicationTime": "2026-08-30T04:00:00Z",
+    "minZoom": 0,
+    "maxZoom": 8,
+    "archiveBytes": 552605045,
+    "license": "OpenStreetMap ODbL Produced Work; visible attribution required."
+  },
+  "lightweightMap": {
+    "source": "Natural Earth vector 1:10m",
+    "repository": "https://github.com/nvkelso/natural-earth-vector",
+    "license": "Natural Earth data is in the public domain."
+  }
+}

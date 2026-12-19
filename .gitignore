@@ -1,0 +1,30 @@
+node_modules/
+dist/
+src-tauri/target/
+.vite/
+.tools/
+*.log
+.DS_Store
+.idea/
+.vscode/
+
+# Local configuration and credentials.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local photo libraries and generated app data must never be committed.
+local_photos/
+photos/
+photo_library/
+*.db
+*.sqlite
+*.sqlite3
+
+# Reproducible map archives are too large for regular GitHub storage.
+public/maps/*.pmtiles
+public/maps/*.pmtiles.download
