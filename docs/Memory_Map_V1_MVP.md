@@ -164,4 +164,4 @@
 
 이전 기록 · [Phase 1](PHASE_1.md) · [26개 사례](PHASE_1_CHECKS.md) · [Phase 2](PHASE_2.md) · [36개 사례](PHASE_2_CHECKS.md)
 
-다음 단계 · [Phase 5 휴대폰과 PC의 화면 구성](SESSION_HANDOFF.md)
+화면과 검증 기준 · [Phase 5 확정 내용](PHASE_5.md) · [Phase 6 인계](SESSION_HANDOFF.md)
