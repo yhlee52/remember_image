@@ -1,5 +1,9 @@
 # Memory Map
 
+> **비공개 웹 앨범 기획** · [Phase 1 체크포인트](docs/PHASE_1.md) · [관리자 화면 시안](docs/ADMIN_DASHBOARD.md) · [검증 사례](docs/PHASE_1_CHECKS.md) · [Phase 2 시작](docs/SESSION_HANDOFF.md)
+>
+> [초기 B안](docs/Memory_Map_B_v1.0.md)과 [초안 PDF](docs/Memory_Map_B_v1.0.pdf)는 논의 전 자료입니다. 회원과 프로젝트 운영은 Phase 1 합의를 따릅니다. 아래 사용법은 기존 데스크톱 앱에 해당합니다.
+
 Memory Map은 로컬 사진 폴더를 촬영 시간과 위치로 탐색하는 데스크톱 사진 보관함 프로토타입입니다. 사진 원본은 앱 밖의 사용자가 선택한 폴더에 그대로 두고, 앱은 EXIF 메타데이터와 썸네일 색인만 로컬에 저장합니다.
 
 ## 현재 구현된 기능
