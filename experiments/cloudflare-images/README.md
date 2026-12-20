@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | L | PC / 로컬 시뮬레이터 | 계정 없이 자동 검사한다. |
 | R | PC / Cloudflare Images | 본인 확인 후 기본 검사 최대 3회. 후속 JPEG 3회와 HEIC 1회는 각각 별도 실행한다. |
-| E | Cloudflare / Cloudflare Images | 2026-12-20 승인 시험 1~4차 종료 및 삭제 확인. 4차에서 Durable Object로 처리를 분리하자 입구 Worker의 변환 요청 6건 모두 CPU 10ms 이내였다. 추가 배포는 별도 승인 대상이다. |
+| E | Cloudflare / Cloudflare Images | 2026-12-20 승인 시험 1~5차 종료 및 삭제 확인. Durable Object로 처리를 분리한 4·5차에서 변환 요청 10건 모두 입구 Worker CPU 10ms 이내였다. 추가 배포는 별도 승인 대상이다. |
 
 ## 1. Windows PowerShell에서 L 실행
 
@@ -87,7 +87,7 @@ macOS / Linux에서는 같은 순서로 `npx wrangler login`, `npx wrangler whoa
 
 #### 후속 로컬 재검사와 새 PC의 HEIC 준비
 
-현재 작업 PC는 설치를 마쳤다. `npm.cmd run verify:followup:local`은 원격 연결 없이 JPEG 3종을 변환하고 HEIC 입력을 검증한다. `results/local-followup.json`에서 `heicInput.decoded`와 `workerInput`을 확인한다. HEIC 입력 검사는 로컬에서 Worker의 Images 호출 직전까지만 모의 검사한다. 인코더가 없으면 로컬 JPEG 검사는 진행하고 HEIC는 미실행으로 표시한다. 원격 HEIC 명령은 표본 준비 실패 시 연결 전에 멈춘다.
+현재 작업 PC는 설치를 마쳤다. `npm.cmd run verify:followup:local`은 로컬 Durable Object에서 JPEG 3종을 변환한다. HEIC는 PC에서 디코딩하고 Worker의 Images 입력까지 모의 검사한다. `results/local-followup.json`에서 `processor`가 `Durable Object`인지, `heicInput.decoded`와 `heicInput.workerInput`이 모두 `true`인지 확인한다. 인코더가 없으면 로컬 JPEG 검사는 진행하고 HEIC는 미실행으로 표시한다. 원격 HEIC 명령은 표본 준비 실패 시 연결 전에 멈춘다.
 
 새 PC에서 HEIC까지 검사하려면 프로젝트의 npm 설치 후 실험 폴더에서 다음을 실행한다. Python 3.14.5와 아래 버전의 Windows용 바이너리를 사용해 확인했다. JPEG에는 Python이 필요 없다.
 
@@ -131,6 +131,7 @@ macOS / Linux에서는 `python3 -m venv .probe-heic`, `.probe-heic/bin/python -m
 | 08 | R 후속 JPEG 3종·합성 HEIC 1종 통과 | 회전·2,400만 화소·20MB JPEG와 합성 HEIC의 최종 썸네일 검사 및 20MB 초과 사전 차단 통과. 실기기 HEIC·다른 HEIF 변형·HDR은 미실행이다. |
 | 09 | E 1~3차 기능·정리 통과 · 무료 CPU 기준 실패 | 각 시험에서 인증 거절 2건, 정상 사본 6건, 실행 오류 0건. 평균 CPU는 68.03 → 20.21 → 18.10ms로 줄었다. 3차 썸네일 반복 1건만 10ms 이내였다. 시험 Worker 3개를 모두 삭제했다. |
 | 09 (후속) | E 4차 기능·정리·입구 CPU 기준 통과 | 인증 거절 2건은 객체 호출 0회. 사본 6건 통과, 입구 Worker CPU 평균 1.42ms, 최대 3.129ms. 객체 CPU는 실시간 기록상 4~20ms였다. 임시 Worker와 객체 네임스페이스를 삭제했다. 7절 참고. |
+| 09 (후속) | E 5차 기능·정리·입구 CPU 기준 통과 | 회전·고화소·20MB JPEG와 HEIC 썸네일 4건 통과. 입구 CPU 평균 1.10ms, 최대 1.932ms. 인증 거절 2건은 객체 호출 0회. 8절 참고. |
 
 원본은 명세와 같은 2,074,770바이트다. Linux 예비값 `b9f61a6a11fd2871862e805d832bd51dfbc6b8705b5992e5f4152e901541e644`와 Windows 관측값 `1acf94136c91156087495a48fc0f31e66ae516b3bcf02a6c7b9f5d23a84f83a8`은 다르다. `matchesReference: false`는 바이트 비교 불일치다. 원인은 미확인이며 같은 생성 조건으로 비교했다.
 
@@ -433,4 +434,21 @@ Windows의 로컬 workerd에서 `1510fd3`과 변경 코드를 번갈아 실행�
 - **Images** · 4차 구간의 `imagesTransformationsAdaptiveGroups` 추정치는 요청 6건, 과금 대상 이벤트(`billableEventCount`) 0건이다. 당일 09시부터 15시 40분까지(KST) 시험 클라이언트는 R 10회와 E 24회로 총 34회 시도했고 계정 분석에는 33회가 잡혔다. 차이는 R의 첫 감상용 요청(11시 43분, `502 / transform`) 구간에만 있었다. 그 요청의 실패 원인은 미확인이다.
 - **청구** · 월 누적 고유 변환 조회는 빈 결과였고 사용량·청구 API는 403이었다. 추정치만으로 실제 청구액이나 [월 5,000건의 무료 고유 변환](https://developers.cloudflare.com/images/pricing/) 잔여량을 확정할 수 없다.
 
-**다음 확인** · 이번에는 2,074,770바이트 합성 JPEG 한 장을 순차 처리했다. R에서 통과한 20,000,000바이트 JPEG와 2,400만 화소 JPEG는 4차 구성에서 시험하지 않았다. 추가 배포 승인을 받으면 이 두 입력으로 입구 CPU를 먼저 확인한다. 한 객체에 여러 요청이 겹칠 때의 속도와 메모리 사용량도 이번 시험 범위 밖이다.
+## 8. E 5차 · 회전·고화소·20MB JPEG와 HEIC
+
+**네 표본 모두 썸네일 생성과 메타데이터 검사를 통과했다.** 2026-12-20 15시 53분 04초부터 12초까지(KST, 요청 시작 기준) `8c2ddeb`를 임시 Worker `memory-map-p73-e-d21a3c95aa`와 SQLite 기반 객체 하나로 시험했다. R 후속 검사와 같은 합성 표본을 각각 한 번씩, 긴 변 480px·품질 82의 WebP로 변환했다. 이전 변환의 확인이 끝난 뒤 다음 변환 전에 1.1초씩 기다렸다. 입력 형식별로 등록한 해시와 일치하는 파일만 허용했다. 자동 재시도는 없었다.
+
+| 표본 | 원본(px) | 입력(바이트) | 썸네일(px) | 사본(바이트) | 입구 CPU(ms) | 객체 CPU(ms) | 입구 경과(ms) | 객체 경과(ms) | PC 수신 완료(ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 회전 JPEG | 900 × 600 | 44,644 | 320 × 480 | 7,858 | 1.932 | 11 | 757 | 450 | 845 |
+| HEIC | 900 × 600 | 226,542 | 480 × 320 | 7,488 | 0.710 | 2 | 239 | 231 | 375 |
+| 2,400만 화소 JPEG | 6,000 × 4,000 | 5,871,182 | 480 × 320 | 7,298 | 0.813 | 10 | 436 | 427 | 738 |
+| 20MB JPEG | 3,024 × 2,016 | 20,000,000 | 480 × 320 | 7,250 | 0.948 | 30 | 577 | 569 | 1,031 |
+
+- **CPU** · 7절과 같은 방식으로 계정의 초별 CPU 집계와 각 요청의 실시간 로그를 대조했다. 인증 거절을 제외한 입구 CPU 평균은 1.10ms, 최대는 1.932ms로 4건 모두 [Workers Free의 HTTP 요청당 10ms 기준](https://developers.cloudflare.com/workers/platform/limits/) 이내였다. 20MB 입력에서 객체 CPU는 30ms였으며 [객체의 별도 한도](https://developers.cloudflare.com/durable-objects/platform/limits/)가 적용된다.
+- **이미지** · 4건 모두 HTTP 200이었다. Images 응답 4건에 합성 저작권 표식이 남아 EXIF를 제외한 VP8 사본만 반환했다. 독립 디코딩과 메타데이터 검사를 통과했으며 해상도와 바이트 수가 R 결과와 일치했다. 회전 사진은 방향과 네 모서리가 모두 맞았다.
+- **인증과 정리** · 인증 누락·오류는 모두 401, 본문 0바이트, 객체 호출과 변환 각 0회였다. 실시간 로그에서 입구 6건과 객체 4건 모두 `ok`였다. 계정 Workers 누계는 46건에서 52건으로 늘었고 시험 구간 오류는 0건이었다. 미리보기는 꺼 둔 채 시험 주소와 실시간 로그를 닫고 객체 클래스·Worker·임시 인증값을 삭제했다. 설정 조회 404, 동일 이름 Worker 및 해당 객체 네임스페이스 0건, 구독 목록 전후 0건을 확인했다.
+- **로컬 재검사** · `verify:local`, `verify:followup:local`, `compare:local` 모두 통과했다. JPEG와 HEIC의 형식을 맞바꾼 입력과 미등록 JPEG는 Images 호출 전 거절됐다. 20,000,001바이트는 로컬 입구에서 413으로 차단됐다. 기본 합성 JPEG에서 만든 감상용·썸네일·다운로드용 사본은 로컬 Worker와 객체에서 바이트가 같았다.
+- **사용량** · 15시 53분(KST)의 Images 분석에 변환 4건이 반영됐고 과금 대상 이벤트 추정치는 0건이었다. 당일 09시부터 15시 55분 55초까지 클라이언트는 R 10회, E 28회로 총 38회 시도했다. 계정 분석은 37건으로 7절에서 확인한 한 건 차이가 유지됐다. 월 누적 고유 변환과 객체 실행량 조회는 비어 있었고 청구 API는 403이었다. 실제 청구액 및 무료 잔여량은 미확인이다.
+
+**적용 범위** · 20MB는 같은 픽셀의 JPEG에 패딩을 넣어 전송량을 맞췄고 2,400만 화소는 별도로 확대한 JPEG다. [Images 입력 한도](https://developers.cloudflare.com/images/get-started/limits/)에서 크기와 화소 수의 영향을 나눠 봤다. 이번에는 순차 요청으로 썸네일만 확인했다. 이 네 표본의 감상용·다운로드용 변환, 실기기 HEIC와 HDR, 동시 업로드는 미실행이다.
