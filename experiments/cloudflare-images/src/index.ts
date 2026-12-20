@@ -1,6 +1,6 @@
 import exifr from 'exifr';
 
-interface Env {
+export interface Env {
   PROBE_TOKEN?: string;
   PROBE_HASHES: string;
   IMAGES: ImagesBinding;
@@ -53,11 +53,7 @@ function transformFailure(stage: string, error: unknown) {
   return response;
 }
 
-async function readSource(request: Request, heic: boolean) {
-  const length = request.headers.get('Content-Length');
-  if (length !== null && !/^\d+$/.test(length)) return reply(400);
-  if (Number(length) > limit) return reply(413);
-  if (request.headers.get('Content-Type') !== (heic ? 'image/heic' : 'image/jpeg')) return reply(415);
+async function readSource(request: Request, length: string | null) {
   if (!request.body) return reply(400);
 
   const maximum = length === null ? limit : Number(length);
@@ -297,17 +293,29 @@ async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edg
   return response;
 }
 
+export function checkRequest(request: Request, env: Env) {
+  if (!env.PROBE_TOKEN?.trim() ||
+      request.headers.get('Authorization') !== 'Bearer ' + env.PROBE_TOKEN) return reply(401);
+  const target = targets.get(new URL(request.url).pathname);
+  if (!target) return reply(404);
+  if (request.method !== 'POST') return reply(405);
+  const length = request.headers.get('Content-Length');
+  if (length !== null && !/^\d+$/.test(length)) return reply(400);
+  if (Number(length) > limit) return reply(413);
+  if (!env.PROBE_HASHES?.trim()) return reply(422);
+  const type = env.PROBE_HASHES.startsWith('heic:') ? 'image/heic' : 'image/jpeg';
+  if (request.headers.get('Content-Type') !== type) return reply(415);
+  return { ...target, length };
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (!env.PROBE_TOKEN?.trim() ||
-        request.headers.get('Authorization') !== 'Bearer ' + env.PROBE_TOKEN) return reply(401);
-    const target = targets.get(new URL(request.url).pathname);
-    if (!target) return reply(404);
-    if (request.method !== 'POST') return reply(405);
+    const target = checkRequest(request, env);
+    if (target instanceof Response) return target;
 
     let bytes, source;
     try {
-      bytes = await readSource(request, env.PROBE_HASHES.startsWith('heic:'));
+      bytes = await readSource(request, target.length);
       if (bytes instanceof Response) return bytes;
       source = await inspectSource(bytes, env.PROBE_HASHES);
       if (!source) return reply(422);

@@ -27,7 +27,7 @@ export async function localSamples(jpeg, followup = false) {
   return { atLimit, rotated, small: await sharp(jpeg).resize(240).keepExif().jpeg().toBuffer() };
 }
 
-async function inspectJpeg(jpeg, w, h, orientation = 1) {
+export async function inspectJpeg(jpeg, w, h, orientation = 1) {
   const { format, width, height } = await sharp(jpeg).metadata();
   assert.deepEqual([format, width, height], ['jpeg', w, h]);
   assert(jpeg.length <= limit);
@@ -177,6 +177,9 @@ export async function checkGuards(jpeg, webp, token) {
     await denied(req, 401, { ...env, PROBE_TOKEN: value });
     assert(!req.bodyUsed);
   }
+  const unconfigured = new Request(url, { method: 'POST', headers, body: jpeg });
+  await denied(unconfigured, 422, { ...env, PROBE_HASHES: undefined });
+  assert(!unconfigured.bodyUsed);
   const large = new Request(url, { method: 'POST', body: jpeg,
     headers: { ...headers, 'Content-Length': String(limit + 1) } });
   await denied(large, 413);

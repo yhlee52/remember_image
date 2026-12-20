@@ -1,0 +1,12 @@
+{
+  "name": "memory-map-p73-object-local",
+  "main": "src/object.ts",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "secrets": { "required": ["PROBE_TOKEN", "PROBE_HASHES"] },
+  "images": { "binding": "IMAGES" },
+  "durable_objects": { "bindings": [{ "name": "PROCESSOR", "class_name": "ImageProbe" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ImageProbe"] }]
+}

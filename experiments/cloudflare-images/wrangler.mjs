@@ -64,10 +64,12 @@ export function startupFailure(output, exitCode) {
   return { reason, wranglerExit: exitCode, cloudflareCode: code };
 }
 
-export async function withWorker(remote, token, hashes, run) {
+export async function withWorker(remote, token, hashes, run, { localObject = false } = {}) {
+  if (localObject && remote) throw new Error('local comparison only');
   if (existsSync('.dev.vars') || existsSync('.env')) throw new Error('unexpected env file');
   await checkPorts();
-  const config = remote ? 'wrangler.images-remote.jsonc' : 'wrangler.jsonc';
+  const config = remote ? 'wrangler.images-remote.jsonc'
+    : localObject ? 'wrangler.object-local.jsonc' : 'wrangler.jsonc';
   const child = fork(cli, ['dev', '--config', config, ...(remote ? [] : ['--local']),
     '--ip', host, '--port', String(port), '--inspector-ip', host, '--inspector-port', String(inspector)], {
     env: { ...env, PROBE_TOKEN: token, PROBE_HASHES: hashes },
