@@ -9,6 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "verify:local": "npm run typecheck && node verify.mjs local",
+    "bench:local": "node benchmark.mjs",
     "check:images": "node verify.mjs connect",
     "check:view": "node verify.mjs view",
     "verify:images": "node verify.mjs images",

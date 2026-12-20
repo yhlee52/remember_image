@@ -13,7 +13,7 @@ const targets = new Map([
   ['/probe/download', { edge: 3024, quality: 95 }],
 ]);
 
-function reply(status: number, calls = 0, image?: ArrayBuffer, reason?: string) {
+function reply(status: number, calls = 0, image?: ArrayBuffer | Uint8Array, reason?: string) {
   const headers = new Headers({
     'Cache-Control': 'private, no-store',
     'X-Probe-Transforms': String(calls),
@@ -61,19 +61,31 @@ async function readSource(request: Request, heic: boolean) {
   if (!request.body) return reply(400);
 
   const reader = request.body.getReader();
-  const buffer = new Uint8Array(length === null ? limit : Number(length));
+  const maximum = length === null ? limit : Number(length);
+  let buffer: Uint8Array | undefined;
   let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (size + value.length > buffer.length) {
+    if (size + value.length > maximum) {
       await reader.cancel().catch(() => {});
       return reply(size + value.length > limit ? 413 : 400);
     }
-    buffer.set(value, size);
+    // A single chunk needs no staging buffer. Still read to EOF to catch
+    // extra bytes, including when the declared length was already reached.
+    if (!buffer) {
+      buffer = value;
+    } else if (value.length) {
+      if (size + value.length > buffer.length) {
+        const joined = new Uint8Array(maximum);
+        joined.set(buffer);
+        buffer = joined;
+      }
+      buffer.set(value, size);
+    }
     size += value.length;
   }
-  if (length !== null && size !== buffer.length) return reply(400);
+  if (!buffer || (length !== null && size !== maximum)) return reply(400);
   return buffer.subarray(0, size);
 }
 
@@ -129,14 +141,58 @@ async function inspectExif(payload: Uint8Array, signals: Set<string>) {
   }
 }
 
-// Reuse the encoded VP8 chunk verbatim. Only the RIFF size changes in the
-// 12-byte file header. Never copy the extended header or any EXIF bytes.
-function copyFrame(buffer: ArrayBuffer, start: number, end: number) {
-  const copy = new Uint8Array(12 + end - start);
-  copy.set(new Uint8Array(buffer, 0, 12));
-  copy.set(new Uint8Array(buffer, start, end - start), 12);
-  new DataView(copy.buffer).setUint32(4, copy.length - 8, true);
-  return copy.buffer;
+const markers = [
+  ['synthetic-71', 'artist'], ['test-only-71', 'copyright'], ['2024:03:09 14:07:05', 'date'],
+  ['exif\0\0', 'metadata-signature'], ['<x:xmpmeta', 'metadata-signature'],
+  ['http://ns.adobe.com/xap/', 'metadata-signature'], ['photoshop 3.0', 'metadata-signature'],
+  ['c2pa', 'metadata-signature'],
+] as const;
+
+// Each marker has at least four bytes. Sampling every third byte pair
+// must hit one of its first three pairs, whatever the starting alignment.
+const offsets = new Uint8Array(65536);
+for (const [word] of markers) {
+  for (let d = 0; d < 3; d++) {
+    const pair = (word.charCodeAt(d) << 8) | word.charCodeAt(d + 1);
+    offsets[pair | 0x2020] |= 1 << d;
+  }
+}
+
+function matches(data: DataView, start: number, word: string) {
+  if (start + word.length > data.byteLength) return false;
+  for (let j = 0; j < word.length; j++) {
+    const b = data.getUint8(start + j);
+    if ((b >= 65 && b <= 90 ? b + 32 : b) !== word.charCodeAt(j)) return false;
+  }
+  return true;
+}
+
+// Keep the common case (skipping image bytes) separate from exact matching.
+function nextPair(data: DataView, from: number) {
+  const end = data.byteLength - 1;
+  for (let i = from; i < end; i += 3) {
+    if (offsets[data.getUint16(i) | 0x2020]) return i;
+  }
+  return -1;
+}
+
+// Scan the whole binding response once, including chunk boundaries. Only
+// EXIF and the known copyright after the retained frame can be discarded.
+function scanMarkers(data: DataView, signals: Set<string>, frameEnd: number) {
+  let unsafe = false;
+  for (let i = nextPair(data, 2); i !== -1; i = nextPair(data, i + 3)) {
+    // Fast ASCII case folding can collide on punctuation. Verify exact bytes.
+    const mask = offsets[data.getUint16(i) | 0x2020];
+    for (let d = 0; d < 3; d++) {
+      if (!(mask & (1 << d))) continue;
+      for (const [word, signal] of markers) {
+        if (!matches(data, i - d, word)) continue;
+        signals.add(signal);
+        if (i - d < frameEnd || (signal !== 'copyright' && word !== 'exif\0\0')) unsafe = true;
+      }
+    }
+  }
+  return unsafe;
 }
 
 // Only one opaque VP8 key frame can pass. Describe other layouts without
@@ -190,32 +246,37 @@ async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edg
       dimensions = data.getUint16(start + 6, true) + 'x' + data.getUint16(start + 8, true);
     }
   }
-  const text = new TextDecoder('latin1').decode(buffer);
-  if (/SYNTHETIC-71/i.test(text)) signals.add('artist');
-  if (/TEST-ONLY-71/i.test(text)) signals.add('copyright');
-  if (/2024:03:09 14:07:05/.test(text)) signals.add('date');
-  const otherMetadata = /<x:xmpmeta|http:\/\/ns\.adobe\.com\/xap\/|Photoshop 3\.0|c2pa/i.test(text);
-  if (otherMetadata || /Exif\x00\x00/i.test(text)) signals.add('metadata-signature');
-  if (makeCopy && chunks.join(',') === 'VP8X,VP8,EXIF' && dimensions && canvas === dimensions &&
-      knownExif && !otherMetadata && signals.has('copyright') && !signals.has('artist') && !signals.has('date')) {
-    // The new file must pass the original strict path. No retry or second transform.
-    const checked = await checkWebP(copyFrame(buffer, vp8Start, vp8End), width, height, edge);
-    if (checked.ok) {
-      checked.headers.set('X-Probe-Copy', 'vp8');
-      return describe(checked, 'metadata');
-    }
+  const unsafe = scanMarkers(data, signals, vp8End);
+  const extract = makeCopy && chunks.join(',') === 'VP8X,VP8,EXIF' && dimensions && canvas === dimensions &&
+    knownExif && signals.has('copyright') && !unsafe;
+  if (!extract) {
+    if (chunks.some(name => ['EXIF', 'XMP', 'IPTC', 'C2PA', 'JUMB'].includes(name))) return reject('metadata');
+    if (chunks.length !== 1 || chunks[0] !== 'VP8') return reject('layout');
+    if (signals.size) return reject('marker');
   }
-  if (chunks.some(name => ['EXIF', 'XMP', 'IPTC', 'C2PA', 'JUMB'].includes(name))) return reject('metadata');
-  if (chunks.length !== 1 || chunks[0] !== 'VP8') return reject('layout');
-  if (signals.size) return reject('marker');
   if (!dimensions) return reject('frame');
-  const size = data.getUint32(16, true);
-  const frame = data.getUint32(20, true) & 0xffffff;
-  if ((frame & 0x11) !== 0x10 || (frame >>> 5) + 10 >= size) return reject('frame');
+  const start = vp8Start + 8;
+  const size = data.getUint32(vp8Start + 4, true);
+  const frame = data.getUint32(start, true) & 0xffffff;
+  if ((frame & 0x11) !== 0x10 || (frame >>> 5) + 10 >= size) return reject(extract ? 'metadata' : 'frame');
   const scale = Math.min(1, edge / Math.max(width, height));
   const fits = (actual: number, input: number) =>
     actual > 0 && actual <= Math.min(edge, input) && Math.abs(actual - input * scale) < 1;
-  if (!fits(data.getUint16(26, true), width) || !fits(data.getUint16(28, true), height)) return reject('dimensions');
+  if (!fits(data.getUint16(start + 6, true), width) || !fits(data.getUint16(start + 8, true), height)) {
+    return reject(extract ? 'metadata' : 'dimensions');
+  }
+  if (extract) {
+    // Reuse space in the discarded VP8X header of our private arrayBuffer.
+    // Pass only the bounded view to Response, never the backing EXIF tail.
+    const copy = new Uint8Array(buffer, vp8Start - 12, 12 + vp8End - vp8Start);
+    copy.set(new Uint8Array(buffer, 0, 12));
+    const header = new DataView(buffer, copy.byteOffset, 12);
+    header.setUint32(4, copy.length - 8, true);
+    if (scanMarkers(header, signals, header.byteLength)) return reject('metadata');
+    const response = reply(200, 1, copy);
+    response.headers.set('X-Probe-Copy', 'vp8');
+    return describe(response, 'metadata');
+  }
   const response = reply(200, 1, buffer);
   if (makeCopy) response.headers.set('X-Probe-Copy', 'direct');
   return response;
@@ -242,7 +303,14 @@ export default {
     const { edge, quality } = target;
     let stage = 'input';
     try {
-      const input = env.IMAGES.input(new Response(bytes).body!);
+      // The bytes are already validated. Avoid a Response body copy and
+      // hand the same bounded view to the binding as a single stream chunk.
+      const input = env.IMAGES.input(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      }));
       stage = 'transform';
       const resized = input.transform({ width: edge, height: edge, fit: 'scale-down' });
       stage = 'output';

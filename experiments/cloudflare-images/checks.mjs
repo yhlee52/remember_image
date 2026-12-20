@@ -153,12 +153,14 @@ export async function checkGuards(jpeg, webp, token) {
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'image/jpeg' };
   let calls = 0;
   let output;
+  let inputStream;
   const env = {
     PROBE_TOKEN: token,
     PROBE_HASHES: hash(jpeg),
     IMAGES: {
-      input() {
+      input(stream) {
         calls++;
+        inputStream = stream;
         return { transform: () => ({ output: () => output() }) };
       },
     },
@@ -179,6 +181,19 @@ export async function checkGuards(jpeg, webp, token) {
     headers: { ...headers, 'Content-Length': String(limit + 1) } });
   await denied(large, 413);
   assert(!large.bodyUsed);
+  for (const length of [jpeg.length - 1, jpeg.length + 1]) {
+    await denied(new Request(url, { method: 'POST', body: jpeg,
+      headers: { ...headers, 'Content-Length': String(length) } }), 400);
+  }
+  const extraByte = new ReadableStream({
+    start(controller) {
+      controller.enqueue(jpeg);
+      controller.enqueue(Uint8Array.of(0));
+      controller.close();
+    },
+  });
+  await denied(new Request(url, { method: 'POST', body: extraByte, duplex: 'half',
+    headers: { ...headers, 'Content-Length': String(jpeg.length) } }), 400);
   let cancelled = false;
   let reads = 0;
   const stream = new ReadableStream({
@@ -245,11 +260,21 @@ export async function checkGuards(jpeg, webp, token) {
     copy.writeUInt32LE(copy.length - 8, 4);
     bad.push([copy, ['ICCP', 'JUNK'].includes(name) ? 'layout' : 'metadata']);
   }
-  for (const marker of ['SYNTHETIC-71', 'TEST-ONLY-71']) {
-    const copy = Buffer.from(webp);
-    copy.write(marker, 40);
-    bad.push([copy, 'marker']);
+  // Test every alignment at the end of the compressed payload. A marker
+  // in VP8 is forbidden even if that same signal is expected in EXIF.
+  function markedFrames(source, payloadEnd) {
+    const cases = [];
+    for (const marker of ['sYNtheTIC-71', 'TeSt-OnLy-71', '2024:03:09 14:07:05', 'eXiF\0\0',
+      '<X:xmPmeTA', 'http://NS.Adobe.Com/XAP/', 'pHotoSHop 3.0', 'c2Pa']) {
+      for (const gap of [0, 1, 2]) {
+        const copy = Buffer.from(source);
+        copy.write(marker, payloadEnd - marker.length - gap, 'latin1');
+        cases.push(copy);
+      }
+    }
+    return cases;
   }
+  for (const copy of markedFrames(webp, 20 + webp.readUInt32LE(16))) bad.push([copy, 'marker']);
   const invalidSize = Buffer.from(webp);
   invalidSize.writeUInt32LE(0xffffffff, 16);
   const invalidFrame = Buffer.from(webp);
@@ -291,6 +316,21 @@ export async function checkGuards(jpeg, webp, token) {
   const direct = await worker.fetch(copyRequest(webp), env);
   assert.equal(direct.headers.get('x-probe-copy'), 'direct');
   assert(webp.equals(Buffer.from(await direct.arrayBuffer())));
+  for (const length of [null, jpeg.length]) {
+    const req = copyRequest(webp);
+    if (length) req.headers.set('Content-Length', String(length));
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(jpeg.subarray(0, 17));
+        controller.enqueue(jpeg.subarray(17));
+        controller.close();
+      },
+    });
+    const res = await worker.fetch(new Request(req, { body, duplex: 'half' }), env);
+    assert.equal(res.status, 200);
+    assert(jpeg.equals(Buffer.from(await new Response(inputStream).arrayBuffer())));
+    assert(webp.equals(Buffer.from(await res.arrayBuffer())));
+  }
 
   const frameSize = copyright.readUInt32LE(34);
   const end = 38 + frameSize + frameSize % 2;
@@ -314,7 +354,7 @@ export async function checkGuards(jpeg, webp, token) {
   }
   const extra = Buffer.concat([bare, Buffer.from('XMP \0\0\0\0')]);
   extra.writeUInt32LE(extra.length - 8, 4);
-  const malformed = [extra];
+  const malformed = [extra, ...markedFrames(bare, 38 + frameSize)];
   for (const offset of [20, 24, 38, end + 8]) {
     const damaged = Buffer.from(bare);
     damaged[offset] ^= 1;
@@ -322,10 +362,16 @@ export async function checkGuards(jpeg, webp, token) {
   }
   const leakedMarker = Buffer.from(bare);
   leakedMarker.write('TEST-ONLY-71', 52);
-  malformed.push(leakedMarker);
+  const wrongScale = Buffer.from(bare);
+  wrongScale.writeUIntLE(478, 24, 3); // canvas and frame agree, but the requested size is wrong
+  wrongScale.writeUInt16LE(479, 44);
+  const hidden = Buffer.concat([bare, Buffer.from('c2Pa')]);
+  hidden.writeUInt32LE(hidden.length - 8, 4);
+  hidden.writeUInt32LE(bare.readUInt32LE(end + 4) + 4, end + 4);
+  malformed.push(leakedMarker, wrongScale, hidden);
   const blockedCopies = [...bad.map(([bytes]) => bytes).filter(bytes => bytes !== copyright), ...malformed];
   for (const bytes of blockedCopies) await denied(copyRequest(bytes), 502);
-  assert.equal(calls, bad.length + 3 + blockedCopies.length);
+  assert.equal(calls, bad.length + 5 + blockedCopies.length);
   return { rejectedOutputs: bad.length, copyFrameUnchanged: true, rejectedCopies: blockedCopies.length,
     failedTransformsBlocked: 3, optionsMatched: true,
     authAndLimitCalls: 0, streamCancelled: true };
