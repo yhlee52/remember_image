@@ -1,0 +1,16 @@
+{
+  "name": "memory-map-solo",
+  "main": "cloud.mjs",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": true,
+  "preview_urls": false,
+  "send_metrics": false,
+  "observability": { "enabled": false },
+  "assets": { "directory": "./site", "binding": "ASSETS", "run_worker_first": true },
+  "build": { "command": "npm run prepare:site" },
+  "vars": { "ALBUM_HOST": "memory-map-solo.sekikai.workers.dev" },
+  "secrets": { "required": ["OPERATOR_HASH"] },
+  "images": { "binding": "IMAGES" },
+  "durable_objects": { "bindings": [{ "name": "ALBUM", "class_name": "Album" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Album"] }]
+}

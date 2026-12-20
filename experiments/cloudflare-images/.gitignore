@@ -1,0 +1,16 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+*.log
+*.jpg
+*.jpeg
+*.webp
+*.heic
+*.heif
+results/
+.probe-*/
+.pilot-data/
+.pilot-operator/
+pilot/site/vendor/
+dist/

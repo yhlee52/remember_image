@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Memory Map · 함께 보는 사진과 장소</title>
+  <link rel="icon" href="/vendor/mark.svg">
+  <link rel="stylesheet" href="/vendor/leaflet.css">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <button id="home" class="wordmark" aria-label="Memory Map 홈"><img src="/vendor/mark.svg" width="34" height="34" alt="">Memory Map</button>
+      <div id="top" hidden>
+        <label class="find"><span id="glass"></span><input id="search" type="search" placeholder="앨범 · 장소 · 사진 설명" aria-label="프로젝트에서 검색" maxlength="100"></label>
+        <button id="identity" data-act="admin" aria-label="관리와 내 정보"></button>
+        <button id="logout" title="이 탭 잠그기" aria-label="잠그기"></button>
+      </div>
+    </div>
+  </header>
+  <div id="login-panel">
+    <form id="login" method="post" hidden>
+      <img src="/vendor/landscape.svg" width="235" height="149" alt="">
+      <h1>Memory Map 열기</h1>
+      <p>초대받은 분은 아래 멤버 로그인을 이용하세요.</p>
+      <label>운영자 접속키<input id="secret" type="password" autocomplete="current-password" required maxlength="64" placeholder="접속키를 붙여 넣으세요"></label>
+      <label id="otp-label" hidden>인증 앱 코드 또는 복구 코드<input id="otp" type="password" autocomplete="one-time-code" maxlength="64"></label>
+      <button type="submit" class="primary">앨범 열기</button>
+      <a class="switch" href="#member" id="to-member">멤버 로그인</a>
+    </form>
+    <form id="guest-login" method="post" hidden>
+      <img src="/vendor/landscape.svg" width="215" height="137" alt="">
+      <h1 id="guest-heading">멤버 로그인</h1>
+      <p id="guest-help">초대를 수락하고 승인을 받은 계정으로 로그인하세요.</p>
+      <div id="proof" hidden>
+        <strong id="proof-number"></strong>
+        <p>초대한 분에게 이 확인번호만 보내세요. 승인 연락을 받으면 아래에서 로그인하세요.</p>
+      </div>
+      <label>이메일<input id="guest-email" autocomplete="username" type="email" required maxlength="160" placeholder="내 이메일 주소"></label>
+      <label>비밀번호<input id="guest-password" autocomplete="current-password" type="password" required minlength="12" maxlength="128" placeholder="12자 이상"></label>
+      <label id="repeat-label" hidden>비밀번호 확인<input id="repeat-password" autocomplete="new-password" type="password" maxlength="128"></label>
+      <button type="submit" class="primary" id="guest-submit">로그인</button>
+      <a class="switch" href="#owner" id="to-owner">운영자 로그인</a>
+    </form>
+  </div>
+  <div id="shell" hidden>
+    <aside id="sidebar"></aside>
+    <main id="main"></main>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+  <dialog id="viewer" aria-label="사진 보기"></dialog>
+  <input id="pick" type="file" accept=".jpg,.jpeg,.heic,.heif,.webp,.png,image/jpeg,image/heic,image/heif,image/png,image/webp" hidden multiple>
+  <input id="import" type="file" accept=".zip,application/zip" hidden>
+</body>
+</html>

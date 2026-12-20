@@ -1,0 +1,10 @@
+{
+  "name": "memory-map-p73-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "secrets": { "required": ["PROBE_TOKEN", "PROBE_HASHES"] },
+  "images": { "binding": "IMAGES" }
+}
