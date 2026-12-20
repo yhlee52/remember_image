@@ -2,7 +2,7 @@
 
 이 폴더 안에서 합성 JPEG를 만들어 검사한다. 후속 HEIC 검사에서만 합성 JPEG로 HEIC 한 장을 만든다. 개인 사진, 파일 경로, 외부 URL은 입력받지 않는다. 기존 데스크톱 앱의 설치나 실행은 필요 없다.
 
-6차 시험 이후의 [사진 처리 구조와 비공개 초안 검사](PHOTO_FLOW.md)는 로컬 브랜치 `codex/private-photo-flow`에서 `npm.cmd run verify:flow:local`로 실행한다.
+6차 시험 이후의 [비공개 초안과 재시작 복구 검사](PHOTO_FLOW.md)는 로컬 브랜치 `codex/private-photo-flow`에서 실행한다. `npm.cmd run verify:flow:local`은 공유와 권한을, `npm.cmd run verify:restart:local`은 전송·변환 중단과 복구를 확인한다. 두 명령 모두 합성 사진만 사용한다.
 
 | 단계 | Worker / 변환 위치 | 실행 범위 |
 | --- | --- | --- |

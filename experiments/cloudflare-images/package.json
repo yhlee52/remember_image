@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "verify:local": "npm run typecheck && node verify.mjs local",
     "verify:flow:local": "npm run typecheck && node verify-flow.mjs",
+    "verify:restart:local": "npm run typecheck && node verify-restart.mjs",
     "bench:local": "node benchmark.mjs",
     "compare:local": "npm run typecheck && node compare.mjs",
     "check:images": "node verify.mjs connect",

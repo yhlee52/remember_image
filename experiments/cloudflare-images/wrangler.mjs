@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -10,6 +11,21 @@ const host = '127.0.0.1';
 const port = 18733;
 const inspector = 19733;
 export const origin = 'http://' + host + ':' + port;
+
+export async function localCopy(token, kind, body) {
+  assert(['view', 'thumb', 'download'].includes(kind));
+  const res = await fetch(origin + '/probe/' + kind, {
+    method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(60000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'image/jpeg', 'X-Probe-Copy': 'vp8' },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-probe-processor'), 'object');
+  assert.equal(res.headers.get('x-probe-transforms'), '1');
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+  assert.equal(res.headers.get('content-type'), 'image/webp');
+  assert(!res.headers.has('access-control-allow-origin'));
+  return Buffer.from(await res.arrayBuffer());
+}
 
 const env = {
   ...process.env,
