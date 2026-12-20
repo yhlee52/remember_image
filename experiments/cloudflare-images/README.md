@@ -220,9 +220,23 @@ Worker가 사본을 반환하지 않고 `stage: validate`와 `webp` 진단만 �
 - 실패 시 `failedStep`, `unexpectedStatus`, `block`을 확인한다. `format`은 응답 형식 오류, `unsafe-webp`는 청크·해상도·표식 등 검증 실패, `quota`는 한도 오류, `transform`은 변환 실패다. R의 시작 정보가 불분명하면 전송을 보류한다. 로그인, 대상 계정, Images 사용 가능 여부와 잔여량부터 확인하고 무작정 재실행하지 않는다.
 - 검사 도중에는 Ctrl+C로 중단할 수 있다. 원본과 사본은 메모리에서만 처리한다. 종료 후 필요하면 **이 실험 폴더 안의** `results`, `.wrangler`, `node_modules`만 탐색기에서 지운다. 로그인 세션까지 종료하려면 의존성을 지우기 전에 `npx.cmd wrangler logout`을 실행한다. macOS / Linux는 `npx wrangler logout`을 쓴다.
 
-## 5. E는 별도 승인 후에만 측정
+## 5. E · 별도 승인 후 서버 CPU 측정
 
-1. 시험용 Worker 하나의 계정·이름, HTTPS 접근 제한, 임시 인증값과 허용 표본 해시, 요청 수, 정리 범위를 먼저 승인받는다. 미리보기 URL을 끄고 처음부터 인증값이 비어 있으면 전부 거부한다. 무인증·오인증 요청이 변환 전에 차단되는지 먼저 확인한다.
-2. 같은 합성 JPEG로 첫 요청과 소수의 반복 요청을 나눈다. [Worker Metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/)의 CPU 시간, 대기를 포함한 경과 시간, 클라이언트 체감 시간, CPU 초과 오류 수를 구분한다. 표본 수와 통계 한계를 함께 적는다.
-3. [무료 HTTP 요청당 CPU 10ms 기준](https://developers.cloudflare.com/workers/platform/limits/)과 비교한다. 여유가 부족하거나 초과 오류가 있으면 해시·EXIF 처리와 변환을 분리해 측정한다. L과 R의 응답 속도로 판정하지 않는다.
-4. 승인된 시험 자원만 닫고 임시 인증값을 폐기한다. 외부 접근 차단과 사용량 및 요금 집계 여부를 확인한다. 집계 전 금액은 미확인으로 남긴다.
+**배포 범위** · 사용자가 확인한 Workers Free 계정에 시험용 Worker `memory-map-p73-e-4f85a6b06c` 하나만 새로 만든다. 같은 이름이 이미 있거나 대상 계정·무료 잔여량이 불분명하거나 결제가 필요하면 중단한다. 기존 Worker, 도메인, 계정 설정은 변경하지 않는다.
+
+[workers.dev 주소](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)는 인터넷에서 접속 가능하다. HTTPS로만 시험하고 미리보기 URL은 끈다. 처음부터 임시 인증값과 이번 합성 JPEG 한 장의 해시로 제한한다. 인증값은 Authorization 헤더로만 보내고, 비어 있거나 불일치하면 본문 처리 전에 거부한다. 이미지와 인증값, 요청 헤더 원문은 시험 결과에 저장하지 않는다. [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)에는 IP 등 요청 정보가 일정 기간 남을 수 있다.
+
+| 순서 | 시험 요청 | 예상 응답 | Images 호출 상한 |
+| --- | --- | --- | --- |
+| 1–2 | 본문 없이 감상용에 인증 누락·잘못된 인증 각 1회 | 각각 401, 빈 본문 | 0 |
+| 3–4 | 감상용 첫 요청·반복 | 2,048 × 1,365 또는 1,366 | 2 |
+| 5–6 | 썸네일 첫 요청·반복 | 480 × 320 | 2 |
+| 7–8 | 다운로드용 첫 요청·반복 | 3,024 × 2,016 | 2 |
+
+시험 클라이언트가 보내는 요청은 최대 8건으로 제한한다. 정상 요청은 R의 사본 검사와 동일하게 처리한다. 한 번에 하나씩 실행하고 인증 차단·해상도·메타데이터 검사 실패나 오류가 있으면 후속 요청을 중단한다. 자동 재시도하지 않는다. 첫 요청은 각 종류의 첫 관측이며 새 서버 인스턴스에서 실행됐다는 의미는 없다.
+
+1. Cloudflare 대시보드에서 Workers & Pages를 열고 시험 Worker 이름을 확인한다. 요청별 기록에서 `$workers.cpuTimeMs`(CPU), `$workers.wallTimeMs`(대기 포함), `outcome`을 확인한다. PC에서는 요청 시작부터 응답 본문 수신 완료까지 별도로 측정한다. 서버 시간이 누락되면 미확인으로 둔다. 로그의 정수 밀리초는 내림값으로 0은 1ms 미만일 수 있다.
+2. [Metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/)에서 CPU 한도 초과 건수와 기타 오류를 확인한다. 요청별 결과를 [Workers Free HTTP 요청당 CPU 10ms 기준](https://developers.cloudflare.com/workers/platform/limits/)과 비교한다. 인증 거절과 변환 성공 요청을 분리한다. 적은 표본이나 집계 백분위만으로 처리 여유를 확정하지 않는다.
+3. 실패 시에도 시험 주소를 닫고 이번에 생성한 Worker와 임시 인증값만 제거한다. 대시보드에서 삭제와 사용량 반영을 확인한다. 삭제가 확인되지 않으면 미정리 상태로 남긴다. 추가 시험과 유료 전환은 이 범위에 포함되지 않는다.
+
+**2026-12-20 로컬 사전 점검** · 배포 없는 번들 검사와 `--local` 환경에서 위 순서대로 8건을 확인했다. 인증 실패 2건은 401·본문 0바이트·변환 0회, 정상 6건은 200과 WebP 독립 검사 통과였다. 종료 후 두 포트가 반환됐다. 실제 서버 CPU와 외부 접근 차단은 미확인이다.
