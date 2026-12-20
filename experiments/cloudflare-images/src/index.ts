@@ -53,11 +53,11 @@ function transformFailure(stage: string, error: unknown) {
   return response;
 }
 
-async function readJpeg(request: Request) {
+async function readSource(request: Request, heic: boolean) {
   const length = request.headers.get('Content-Length');
   if (length !== null && !/^\d+$/.test(length)) return reply(400);
   if (Number(length) > limit) return reply(413);
-  if (request.headers.get('Content-Type') !== 'image/jpeg') return reply(415);
+  if (request.headers.get('Content-Type') !== (heic ? 'image/heic' : 'image/jpeg')) return reply(415);
   if (!request.body) return reply(400);
 
   const reader = request.body.getReader();
@@ -80,13 +80,23 @@ async function readJpeg(request: Request) {
 // A JPEG decoder can accept truncated scans or ignore a second appended JPEG.
 // Only accept the exact synthetic inputs generated for this run, even in R.
 async function inspectSource(bytes: Uint8Array, hashes: string) {
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff ||
-      bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) return;
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  if (!hashes.split(',').includes(hex)) return;
+  let metadata = bytes;
+  if (hashes.startsWith('heic:')) {
+    // Only the exact HEVC sample decoded by make-heic.py. Its final EXIF
+    // segment was compared byte for byte with the source before startup.
+    const [, expected, length] = hashes.split(':');
+    const size = Number(length);
+    const start = bytes.length - size;
+    if (expected !== hex || !Number.isInteger(size) || size < 14 || size > 65536 || start < 12 ||
+        String.fromCharCode(...bytes.subarray(4, 12)) !== 'ftypheic' ||
+        String.fromCharCode(...bytes.subarray(start, start + 6)) !== 'Exif\0\0') return;
+    metadata = bytes.slice(start + 6);
+  } else if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff ||
+      bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9 || !hashes.split(',').includes(hex)) return;
 
-  const tags = await exifr.parse(bytes, { translateValues: false, reviveValues: false });
+  const tags = await exifr.parse(metadata, { translateValues: false, reviveValues: false });
   if (tags?.DateTimeOriginal !== '2024:03:09 14:07:05' ||
       tags.latitude !== 1.5 || tags.longitude !== 2.25 ||
       tags.Artist !== 'SYNTHETIC-71' || tags.Copyright !== 'TEST-ONLY-71') return;
@@ -221,7 +231,7 @@ export default {
 
     let bytes, source;
     try {
-      bytes = await readJpeg(request);
+      bytes = await readSource(request, env.PROBE_HASHES.startsWith('heic:'));
       if (bytes instanceof Response) return bytes;
       source = await inspectSource(bytes, env.PROBE_HASHES);
       if (!source) return reply(422);

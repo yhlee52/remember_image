@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import exifr from 'exifr';
 import sharp from 'sharp';
 import { exactSize } from './fixture.mjs';
@@ -12,24 +14,80 @@ export function hash(input) {
   return createHash('sha256').update(input).digest('hex');
 }
 
-export async function localSamples(jpeg) {
-  return {
-    atLimit: exactSize(jpeg, limit),
-    small: await sharp(jpeg).resize(240).keepExif().jpeg().toBuffer(),
-    rotated: await sharp(jpeg).resize(900).withMetadata({ orientation: 6 }).jpeg().toBuffer(),
-  };
+export async function localSamples(jpeg, followup = false) {
+  const rotation = sharp(jpeg).resize(900).withMetadata({ orientation: 6 });
+  // Keep the original L fixture. Isolate rotation from ICC handling in R 08.
+  if (followup) rotation.withIccProfile('srgb', { attach: false });
+  const rotated = await rotation.jpeg().toBuffer();
+  const atLimit = exactSize(jpeg, limit);
+  if (followup) {
+    const highPixels = await sharp(jpeg).resize(6000, 4000).keepExif().jpeg({ quality: 90 }).toBuffer();
+    return { rotated, highPixels, atLimit };
+  }
+  return { atLimit, rotated, small: await sharp(jpeg).resize(240).keepExif().jpeg().toBuffer() };
 }
 
-export async function inspectFixture(jpeg) {
+async function inspectJpeg(jpeg, w, h, orientation = 1) {
   const { format, width, height } = await sharp(jpeg).metadata();
-  assert.deepEqual([format, width, height], ['jpeg', 3024, 2016]);
-  const tags = await exifr.parse(jpeg, { reviveValues: false });
+  assert.deepEqual([format, width, height], ['jpeg', w, h]);
+  assert(jpeg.length <= limit);
+  const tags = await exifr.parse(jpeg, { reviveValues: false, translateValues: false });
+  assert.deepEqual([tags.ExifImageWidth, tags.ExifImageHeight, tags.Orientation], [w, h, orientation]);
   assert(tags.DateTimeOriginal === '2024:03:09 14:07:05' &&
     tags.latitude === 1.5 && tags.longitude === 2.25 &&
     tags.Artist === 'SYNTHETIC-71' && tags.Copyright === 'TEST-ONLY-71');
+  return { bytes: jpeg.length, width, height, orientation, sampleMetadataMatched: true };
+}
+
+export async function inspectFixture(jpeg) {
+  const { width, height } = await inspectJpeg(jpeg, 3024, 2016);
   const sha256 = hash(jpeg);
   return { bytes: jpeg.length, width, height, sha256, matchesReference: sha256 === reference,
     sampleMetadataMatched: true };
+}
+
+export async function inspectFollowup(jpeg, { rotated, highPixels, atLimit }) {
+  assert.equal(atLimit.length, limit);
+  assert((await sharp(jpeg).raw().toBuffer()).equals(await sharp(atLimit).raw().toBuffer()));
+  return {
+    rotated: await inspectJpeg(rotated, 900, 600, 6),
+    highPixels: await inspectJpeg(highPixels, 6000, 4000),
+    atLimit: { ...await inspectJpeg(atLimit, 3024, 2016), samePixels: true },
+  };
+}
+
+// Only the optional HEIC test uses the isolated encoder. Neither an input
+// file nor a caller-supplied path is accepted.
+export async function heicSample(jpeg, token) {
+  const python = process.platform === 'win32' ? '.probe-heic/Scripts/python.exe' : '.probe-heic/bin/python';
+  if (!existsSync(python)) throw new Error('missing HEIC encoder');
+  const input = await sharp(jpeg).resize(900).keepExif().jpeg({ quality: 90 }).toBuffer();
+  const info = await inspectJpeg(input, 900, 600);
+  const { exif } = await sharp(input).metadata();
+  const bytes = execFileSync(python, ['-I', 'make-heic.py'], {
+    input, windowsHide: true, timeout: 30_000, maxBuffer: limit, stdio: 'pipe',
+  });
+  assert.equal(bytes.toString('latin1', 4, 12), 'ftypheic');
+  assert(bytes.length <= limit && bytes.subarray(-exif.length).equals(exif));
+  const hashes = 'heic:' + hash(bytes) + ':' + exif.length;
+
+  // Prove that the Worker accepts exactly these bytes before any remote
+  // request. Stop at input(), as the local simulator lacks HEVC support.
+  let received;
+  const submit = (body, type, allow) => worker.fetch(new Request('http://127.0.0.1/probe/thumb', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': type }, body,
+  }), { PROBE_TOKEN: token, PROBE_HASHES: allow, IMAGES: {
+    input(stream) { received = new Response(stream); throw new Error('local stop'); },
+  } });
+  assert.equal((await submit(bytes, 'image/jpeg', hashes)).status, 415);
+  assert.equal((await submit(bytes, 'image/heic', hash(jpeg))).status, 415);
+  assert.equal((await submit(bytes.subarray(0, -1), 'image/heic', hashes)).status, 422);
+  assert.equal((await submit(bytes, 'image/heic', 'heic:' + hash(bytes) + ':20')).status, 422);
+  assert.equal(received, undefined);
+  const stopped = await submit(bytes, 'image/heic', hashes);
+  assert.equal(stopped.headers.get('x-probe-stage'), 'input');
+  assert(bytes.equals(Buffer.from(await received.arrayBuffer())));
+  return { bytes, hashes, info: { ...info, bytes: bytes.length, format: 'HEIC', decoded: true, workerInput: true } };
 }
 
 // Independent decoder and metadata check. Don't reuse the Worker's verdict.
@@ -276,6 +334,11 @@ export async function checkGuards(jpeg, webp, token) {
 export async function checkOrientation({ small, rotated }, request) {
   await inspectCopy(await request('view', small), 240, 160);
   const { pixels } = await inspectCopy(await request('thumb', rotated), 320, 480);
+  await checkCorners(rotated, pixels);
+  return { small: [240, 160], orientation6: [320, 480], cornersMatched: 4 };
+}
+
+export async function checkCorners(rotated, pixels) {
   // Compare all four corners against a clockwise turn of the stored pixels.
   const expected = await sharp(rotated).rotate(90).resize(320, 480).raw().toBuffer();
   for (const y of [20, 459]) {
@@ -284,5 +347,4 @@ export async function checkOrientation({ small, rotated }, request) {
       for (let c = offset; c < offset + 3; c++) assert(Math.abs(pixels[c] - expected[c]) < 20);
     }
   }
-  return { small: [240, 160], orientation6: [320, 480], cornersMatched: 4 };
 }

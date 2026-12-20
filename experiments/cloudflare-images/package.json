@@ -12,7 +12,10 @@
     "check:images": "node verify.mjs connect",
     "check:view": "node verify.mjs view",
     "verify:images": "node verify.mjs images",
-    "verify:copies": "node verify.mjs copies"
+    "verify:copies": "node verify.mjs copies",
+    "verify:followup:local": "npm run typecheck && node verify.mjs local-followup",
+    "verify:followup": "node verify.mjs followup",
+    "verify:heic": "node verify.mjs heic"
   },
   "dependencies": {
     "exifr": "7.1.3"

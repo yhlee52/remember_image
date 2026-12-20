@@ -2,11 +2,17 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
-import { makePhoto } from './fixture.mjs';
+import { exactSize, makePhoto } from './fixture.mjs';
 import { bundle, checkPorts, origin, withWorker } from './wrangler.mjs';
 import {
   checkGuards, checkInputs, checkLimit, checkOrientation, hash, inspectCopy, inspectFixture, localSamples,
+  checkCorners, inspectFollowup, heicSample,
 } from './checks.mjs';
+
+const phases = {
+  local: 'L', connect: 'R 연결 진단', view: 'R 감상용 진단', images: 'R', copies: 'R 별도 사본 검사',
+  'local-followup': 'L 후속 JPEG · HEIC 입력 점검', followup: 'R 08 · JPEG 3종', heic: 'R 08 · HEIC 1종',
+};
 
 async function confirmImages(mode) {
   console.log('Wrangler가 Cloudflare 원격 연결을 시작합니다. 계정에 workers.dev 하위 도메인이');
@@ -14,19 +20,24 @@ async function confirmImages(mode) {
   if (mode === 'connect') {
     console.log('R 연결 진단만 실행합니다. 사진 생성·전송 및 변환 요청은 0회입니다.');
   } else {
-    console.log('가상 GPS와 촬영일이 있는 동일한 합성 JPEG 한 장을 Cloudflare Images로');
-    console.log(mode === 'view' ? '감상용 진단에만 최대 1회 전송합니다.' :
-      '감상용·썸네일·다운로드용 각 1회, 최대 3회 전송합니다.');
-    if (mode === 'copies') console.log('Images 응답과 EXIF를 제외한 Worker 사본을 구분해 검사합니다.');
+    console.log('가상 GPS와 촬영일을 포함한 합성 사진만 Cloudflare Images로 전송합니다.');
+    if (mode === 'followup') {
+      console.log('회전·2,400만 화소·20,000,000바이트 JPEG를 썸네일로 각 1회, 최대 3회 변환합니다.');
+    } else if (mode === 'heic') {
+      console.log('900 × 600 HEIC 한 장으로 썸네일 변환을 최대 1회 요청합니다.');
+    } else {
+      console.log(mode === 'view' ? 'JPEG 감상용 진단에만 최대 1회 전송합니다.' :
+        '동일 JPEG를 감상용·썸네일·다운로드용 각 1회, 최대 3회 전송합니다.');
+    }
+    if (['copies', 'followup', 'heic'].includes(mode)) console.log('Images 응답과 EXIF를 제외한 Worker 사본을 구분해 검사합니다.');
     console.log('무료 제공량이 차감되거나 계정 요금이 발생할 수 있습니다. 자동 재시도는 없습니다.');
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) return false;
+  const keyword = mode.toUpperCase();
   const input = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    if (mode === 'connect') return await input.question('원격 연결 진단에 동의하면 CONNECT 입력 > ') === 'CONNECT';
-    if (mode === 'view') return await input.question('감상용 한 건 전송에 동의하면 VIEW 입력 > ') === 'VIEW';
-    if (mode === 'copies') return await input.question('별도 사본 검사와 전송에 동의하면 COPIES 입력 > ') === 'COPIES';
-    return await input.question('계정과 무료 잔여량을 확인하고 전송에 동의하면 IMAGES 입력 > ') === 'IMAGES';
+    const action = mode === 'connect' ? '원격 연결 진단' : '계정과 무료 잔여량을 확인하고 전송';
+    return await input.question(action + '에 동의하면 ' + keyword + ' 입력 > ') === keyword;
   } finally {
     input.close();
   }
@@ -48,14 +59,15 @@ function webpDiagnostic(headers) {
   return details;
 }
 
-async function verify(mode) {
-  const remote = mode !== 'local';
+async function verify(mode, remote) {
+  const followup = mode === 'followup' || mode === 'local-followup';
+  const heic = mode === 'heic';
   const checkOnly = mode === 'connect';
   const viewOnly = mode === 'view';
-  const testCopies = mode === 'copies';
+  const testCopies = mode === 'copies' || followup || heic;
   const token = randomBytes(32).toString('hex');
   const report = {
-    phase: { local: 'L', connect: 'R 연결 진단', view: 'R 감상용 진단', images: 'R', copies: 'R 별도 사본 검사' }[mode],
+    phase: phases[mode],
     time: new Date().toISOString(), node: process.version,
     binding: '미확인', attempts: 0, reportedTransforms: 0, copies: {},
     billing: remote ? '미확인 · 대시보드 집계 후 확인' : '해당 없음',
@@ -66,11 +78,11 @@ async function verify(mode) {
     step = label;
     console.log(label);
   }
-  async function request(kind, body, status = 200, { auth = token, type = 'image/jpeg', method = 'POST' } = {}) {
+  async function request(kind, body, status = 200, { auth = token, type = 'image/jpeg', method = 'POST', label = kind } = {}) {
     const headers = { 'Content-Type': type };
     if (auth) headers.Authorization = 'Bearer ' + auth;
     if (status === 200) {
-      if (remote) assert(report.attempts < (viewOnly ? 1 : 3));
+      if (remote) assert(report.attempts < (viewOnly || heic ? 1 : 3));
       if (testCopies) headers['X-Probe-Copy'] = 'vp8';
       report.attempts++;
     }
@@ -84,7 +96,7 @@ async function verify(mode) {
       const block = res.headers.get('x-probe-block');
       if (['format', 'unsafe-webp', 'quota', 'transform'].includes(block)) report.block = block;
       if (block === 'unsafe-webp') report.webp = webpDiagnostic(res.headers);
-      if (testCopies && block === 'unsafe-webp') report.bindingOutputs[kind] = { status: '실패', ...report.webp };
+      if (testCopies && block === 'unsafe-webp') report.bindingOutputs[label] = { status: '실패', ...report.webp };
       const stage = res.headers.get('x-probe-stage');
       const category = res.headers.get('x-probe-category');
       const code = res.headers.get('x-probe-images-code');
@@ -103,7 +115,7 @@ async function verify(mode) {
       if (source === 'vp8') {
         const diagnostic = webpDiagnostic(res.headers);
         assert.equal(diagnostic.issue, 'metadata');
-        report.bindingOutputs[kind] = { status: '실패', ...diagnostic };
+        report.bindingOutputs[label] = { status: '실패', ...diagnostic };
       }
     }
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
@@ -123,9 +135,31 @@ async function verify(mode) {
     if (!checkOnly) {
       start('03 · 합성 원본 검사');
       jpeg = await makePhoto();
-      report.fixture = await inspectFixture(jpeg);
-      samples = remote ? {} : await localSamples(jpeg);
-      hashes = [report.fixture.sha256, ...Object.values(samples).map(hash)].join(',');
+      const fixture = await inspectFixture(jpeg);
+      if (followup) {
+        start('08 · 회전·고화소·20MB 합성 JPEG 검사');
+        samples = await localSamples(jpeg, true);
+        report.inputs = await inspectFollowup(jpeg, samples);
+        hashes = Object.values(samples).map(hash).join(',');
+      } else if (!heic) {
+        report.fixture = fixture;
+        samples = remote ? {} : await localSamples(jpeg);
+        hashes = [fixture.sha256, ...Object.values(samples).map(hash)].join(',');
+      }
+      if (heic || mode === 'local-followup') {
+        start('08 · 합성 HEIC 디코딩 및 Worker 입력 검사');
+        try {
+          const sample = await heicSample(jpeg, token);
+          if (heic) {
+            samples = { heic: sample.bytes };
+            hashes = sample.hashes;
+            report.inputs = { heic: sample.info };
+          } else report.heicInput = { ...sample.info, conversion: '미실행' };
+        } catch (error) {
+          if (heic || error.message !== 'missing HEIC encoder') throw error;
+          report.heicInput = { status: '미실행', reason: 'HEIC 인코더 미설치' };
+        }
+      }
     }
     start('서버 시작 · 포트 18733/19733 및 IMAGES 연결 확인');
     await withWorker(remote, token, hashes, async bindingMode => {
@@ -139,19 +173,34 @@ async function verify(mode) {
       await request('thumb', body, 401, { auth: 'wrong' });
       report.auth = { missing: 401, invalid: 401, transforms: 0 };
 
+      if (followup) {
+        start('08 · 한도 초과 JPEG 사전 차단');
+        await request('thumb', exactSize(jpeg, 20_000_001), 413);
+        report.overLimit = { bytes: 20_000_001, status: 413, transforms: 0 };
+      }
+      const cases = followup ? [['rotated', 320, 480], ['highPixels', 480, 320], ['atLimit', 480, 320]]
+        : heic ? [['heic', 480, 320]]
+        : [['view', 2048, 1365], ['thumb', 480, 320], ['download', 3024, 2016]];
       let thumb;
-      for (const [kind, w, h] of [['view', 2048, 1365], ['thumb', 480, 320], ['download', 3024, 2016]]) {
-        start('03 · ' + kind);
-        const bytes = await request(kind, jpeg);
-        report.copies[kind] = (await inspectCopy(bytes, w, h)).result;
-        if (testCopies) {
-          report.copies[kind].source = report.bindingOutputs[kind] ? 'vp8' : 'direct';
-          report.bindingOutputs[kind] ??= { status: '통과', bytes: bytes.length };
+      for (const [label, w, h] of cases) {
+        const kind = followup || heic ? 'thumb' : label;
+        start((followup || heic ? '08 · ' : '03 · ') + label);
+        const bytes = await request(kind, followup || heic ? samples[label] : jpeg, 200,
+          { label, type: heic ? 'image/heic' : 'image/jpeg' });
+        const { result, pixels } = await inspectCopy(bytes, w, h);
+        if (label === 'rotated') {
+          await checkCorners(samples.rotated, pixels);
+          result.cornersMatched = 4;
         }
+        if (testCopies) {
+          result.source = report.bindingOutputs[label] ? 'vp8' : 'direct';
+          report.bindingOutputs[label] ??= { status: '통과', bytes: bytes.length };
+        }
+        report.copies[label] = result;
         if (viewOnly) return;
         if (kind === 'thumb') thumb = bytes;
       }
-      if (remote) return;
+      if (remote || followup) return;
 
       start('04 · 20,000,000바이트 경계 및 스트림');
       report.limit = await checkLimit(jpeg, samples.atLimit, request);
@@ -169,6 +218,7 @@ async function verify(mode) {
     report.status = '실패';
     report.failedStep = step;
     if (error.diagnostic) Object.assign(report, error.diagnostic);
+    if (error.message === 'missing HEIC encoder') report.reason = '실험 폴더의 HEIC 인코더 설치 필요';
     if (error.message === 'startup timeout') report.reason = 'Wrangler 시작 시간 60초 초과';
     if (error.message === 'wrong port') report.reason = 'Wrangler가 다른 주소 또는 포트에서 시작됨';
     if (['EACCES', 'EPERM'].includes(error.code)) report.reason = '로컬 접근 권한 오류';
@@ -182,21 +232,22 @@ async function verify(mode) {
   }
   console.log(JSON.stringify(report, null, 2));
   await mkdir('results', { recursive: true });
-  const name = remote ? mode + '-' + Date.now() : 'local';
+  const name = remote ? mode + '-' + Date.now() : mode;
   await writeFile('results/' + name + '.json', JSON.stringify(report, null, 2) + '\n');
 }
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !['local', 'images', 'connect', 'view', 'copies'].includes(mode)) {
+  if (process.argv.length !== 3 || !Object.hasOwn(phases, mode)) {
     throw new Error('unsupported arguments');
   }
-  if (mode !== 'local' && !await confirmImages(mode)) {
+  const remote = mode !== 'local' && mode !== 'local-followup';
+  if (remote && !await confirmImages(mode)) {
     console.log('R 미실행 · 전송 없음');
     process.exitCode = 1;
     return;
   }
-  await verify(mode);
+  await verify(mode, remote);
 }
 
 main().catch(() => {
