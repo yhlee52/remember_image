@@ -88,9 +88,9 @@ macOS / Linux에서는 같은 순서로 `npx wrangler login`, `npx wrangler whoa
 | 02 | L·R 통과 | 인증 누락·오류 각각 401, 변환 0회 |
 | 03 | L 통과 · R 실패 | 원본 조건 일치. L의 WebP 3종 디코딩·해상도·메타데이터 검사 통과. 표 순서로 426,498 / 6,252 / 1,504,094바이트. R은 감상용 처리 중 실패해 사본 0개 |
 | 04 | L 통과 | 20,000,000바이트 200, 20,000,001바이트는 길이 유무와 관계없이 413 |
-| 05 | L 통과 | 위장·손상·연결된 JPEG 거부, 모의 변환 오류 3건 및 위험 출력 9건 차단 |
+| 05 | L 통과 | 위장·손상·연결된 JPEG 거부, 모의 변환 오류 3건 및 위험 출력 17건 차단. 저작권 표식만 포함한 WebP와 원본 EXIF를 유지한 WebP를 구분 |
 | 06 | L 통과 | 작은 사진 240 × 160 유지, 회전 후 320 × 480과 네 모서리 일치 |
-| 07 | R 연결 통과 · 변환 실패 | 첫 기동 실패 후 연결 진단 통과. `env.IMAGES Images remote` 확인. 감상용 시도 1회에 Worker가 502 및 `transform` 반환. 썸네일·다운로드 미실행. 원격 처리 건수와 요금 미확인 |
+| 07 | R 연결 통과 · 사본 검증 실패 | `env.IMAGES Images remote` 확인. 감상용 첫 시도에서 `502 / transform`, 별도 1회 진단에서 `502 / unsafe-webp`. 두 번째에는 바인딩에서 200 및 `image/webp`를 받았으나 Worker가 본문을 차단했다. 당시 기록으로는 세부 사유를 알 수 없다. 썸네일·다운로드 미실행. 원격 처리 건수와 요금 미확인 |
 | 08 | R 후속 미실행 | 첫 R 통과와 별도 표본 준비 대기 |
 | 09 | E 미실행 | 배포 승인 전. CPU·외부 접근 차단 미확인 |
 
@@ -115,6 +115,19 @@ macOS / Linux에서는 같은 순서로 `npx wrangler login`, `npx wrangler whoa
 - `stage`는 입력 준비(`input`), 옵션 설정(`transform`), 변환 요청(`output`), 응답 생성(`response`), 본문 읽기(`read`), 안전성 검사(`validate`) 중 예외가 난 위치다.
 - `imagesCode`는 [Images 오류 번호](https://developers.cloudflare.com/images/reference/troubleshooting/)다. 바인딩에서 별도 번호 없이 HTTP 오류가 나면 [런타임이 9523으로 표시](https://github.com/cloudflare/workerd/blob/main/src/cloudflare/internal/images-api.ts)할 수 있다. 확인 가능한 HTTP 상태는 `upstreamStatus`에 따로 기록한다. `category`는 오류 문구에 근거한 참고용 분류다.
 - `reportedTransforms`는 Worker가 보고한 `.output()` 시도 횟수다. Cloudflare에서 실제로 처리하거나 요금을 부과한 건수는 대시보드 집계 후 확인한다.
+
+### `unsafe-webp`가 나온 경우
+
+Worker가 사본을 반환하지 않고 `stage: validate`와 `webp` 진단만 남긴다. [Cloudflare의 기본 설정](https://developers.cloudflare.com/images/optimization/features/#metadata)에서는 EXIF 저작권이 남을 수 있다. `unsafe-webp`만으로 GPS나 저작권이 발견됐다고 판단할 수는 없다.
+
+| 항목 | 해석 |
+| --- | --- |
+| `webp.issue` | `metadata`는 메타데이터 청크, `marker`는 표식, `layout`은 단일 VP8 이외의 구조다. `dimensions`는 크기 불일치다. 그 밖의 값은 형식·길이·패딩·프레임 검사 실패를 가리킨다. |
+| `webp.chunks` | 확인한 [WebP 내부 구획](https://developers.google.com/speed/webp/docs/riff_container) 목록이다. 미등록 이름은 `other`로 표시한다. `VP8X`만으로 개인정보 잔존 여부를 판단하지 않는다. |
+| `webp.signals` | `copyright`, `artist`, `date`는 합성 표식 발견, `gps-match`는 합성 좌표 일치를 뜻한다. `exif-read`는 EXIF 판독, `exif-unreadable`은 판독 실패다. 표식이 없거나 판독에 실패해도 위치 제거를 보증하지 않는다. |
+| `webp.bytes`, `webp.frame` | 바인딩에서 받은 바이트 수와 읽을 수 있었던 VP8 헤더 크기다. 디코딩은 차단된 사본에 대해 실행되지 않는다. |
+
+실패한 사본을 저장하거나 보정해 통과시키지 않는다. 기존 진단 파일에는 세부 항목이 없으며 새로 전송하는 경우에만 확인할 수 있다.
 
 ### 공통 점검
 

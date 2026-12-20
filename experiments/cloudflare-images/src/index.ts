@@ -97,25 +97,80 @@ async function inspectSource(bytes: Uint8Array, hashes: string) {
   if (tags.Orientation === 6) return { width: height, height: width };
 }
 
-// Allow just one lossy, opaque VP8 key frame. Reject extended containers,
-// ancillary chunks, trailing data, invalid padding and unexpected dimensions.
-function safeWebP(buffer: ArrayBuffer, width: number, height: number, edge: number) {
-  if (buffer.byteLength < 30) return false;
+// For diagnostics only. An EXIF chunk always blocks the copy, even if parsing
+// fails or none of the known synthetic values match.
+async function inspectExif(payload: Uint8Array, signals: Set<string>) {
+  try {
+    if (payload.length > 65536) throw new Error();
+    const prefix = String.fromCharCode(...payload.subarray(0, 6));
+    const tiff = prefix === 'Exif\0\0' ? payload.subarray(6) : payload;
+    const order = String.fromCharCode(...tiff.subarray(0, 4));
+    if (order !== 'II*\0' && order !== 'MM\0*') throw new Error();
+    const tags = await exifr.parse(tiff.slice(), { translateValues: false, reviveValues: false });
+    if (!tags || !Object.keys(tags).length) throw new Error();
+    signals.add('exif-read');
+    if (tags.latitude === 1.5 && tags.longitude === 2.25) signals.add('gps-match');
+  } catch {
+    signals.add('exif-unreadable');
+  }
+}
+
+// Only one opaque VP8 key frame can pass. Describe other layouts without
+// returning the body, arbitrary FourCCs, or any original metadata values.
+async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edge: number) {
   const data = new DataView(buffer);
+  const chunks: string[] = [];
+  const signals = new Set<string>();
+  let dimensions = '';
+  function reject(issue: string) {
+    const response = reply(502, 1, undefined, 'unsafe-webp');
+    response.headers.set('X-Probe-Stage', 'validate');
+    response.headers.set('X-Probe-WebP-Issue', issue);
+    response.headers.set('X-Probe-WebP-Bytes', String(buffer.byteLength));
+    response.headers.set('X-Probe-WebP-Chunks', chunks.join(','));
+    response.headers.set('X-Probe-WebP-Signals', [...signals].join(','));
+    if (dimensions) response.headers.set('X-Probe-WebP-Frame', dimensions);
+    return response;
+  }
+  if (buffer.byteLength < 12 || data.getUint32(0) !== 0x52494646 ||
+      data.getUint32(8) !== 0x57454250) return reject('signature');
+  if (data.getUint32(4, true) !== buffer.byteLength - 8) return reject('riff-size');
+
+  const allowedNames = ['VP8 ', 'VP8L', 'VP8X', 'ICCP', 'ALPH', 'ANIM', 'ANMF',
+    'EXIF', 'XMP ', 'IPTC', 'C2PA', 'JUMB'];
+  for (let pos = 12; pos < buffer.byteLength;) {
+    if (chunks.length >= 16) return reject('chunk-count');
+    if (pos + 8 > buffer.byteLength) return reject('chunk-size');
+    const name = String.fromCharCode(...new Uint8Array(buffer, pos, 4));
+    chunks.push(allowedNames.includes(name) ? name.trimEnd() : 'other');
+    const size = data.getUint32(pos + 4, true);
+    const start = pos + 8;
+    pos = start + size + size % 2;
+    if (pos > buffer.byteLength) return reject('chunk-size');
+    if (size % 2 && data.getUint8(pos - 1) !== 0) return reject('padding');
+    if (name === 'EXIF') await inspectExif(new Uint8Array(buffer, start, size), signals);
+    if (name === 'VP8 ' && size >= 10 && data.getUint8(start + 3) === 0x9d &&
+        data.getUint16(start + 4) === 0x012a) {
+      dimensions = data.getUint16(start + 6, true) + 'x' + data.getUint16(start + 8, true);
+    }
+  }
+  const text = new TextDecoder('latin1').decode(buffer);
+  if (/SYNTHETIC-71/i.test(text)) signals.add('artist');
+  if (/TEST-ONLY-71/i.test(text)) signals.add('copyright');
+  if (/2024:03:09 14:07:05/.test(text)) signals.add('date');
+  if (/Exif\x00\x00|<x:xmpmeta|Photoshop 3\.0|c2pa/i.test(text)) signals.add('metadata-signature');
+  if (chunks.some(name => ['EXIF', 'XMP', 'IPTC', 'C2PA', 'JUMB'].includes(name))) return reject('metadata');
+  if (chunks.length !== 1 || chunks[0] !== 'VP8') return reject('layout');
+  if (signals.size) return reject('marker');
+  if (!dimensions) return reject('frame');
   const size = data.getUint32(16, true);
-  if (data.getUint32(0) !== 0x52494646 || data.getUint32(8) !== 0x57454250 ||
-      data.getUint32(12) !== 0x56503820 || data.getUint32(4, true) !== buffer.byteLength - 8 ||
-      size < 10 || 20 + size + (size % 2) !== buffer.byteLength ||
-      (size % 2 && data.getUint8(20 + size) !== 0)) return false;
   const frame = data.getUint32(20, true) & 0xffffff;
-  if ((frame & 0x11) !== 0x10 || (frame >>> 5) + 10 >= size ||
-      data.getUint8(23) !== 0x9d || data.getUint16(24) !== 0x012a) return false;
+  if ((frame & 0x11) !== 0x10 || (frame >>> 5) + 10 >= size) return reject('frame');
   const scale = Math.min(1, edge / Math.max(width, height));
   const fits = (actual: number, input: number) =>
     actual > 0 && actual <= Math.min(edge, input) && Math.abs(actual - input * scale) < 1;
-  if (!fits(data.getUint16(26, true), width) || !fits(data.getUint16(28, true), height)) return false;
-  return !/SYNTHETIC-71|TEST-ONLY-71|2024:03:09 14:07:05|Exif\x00\x00|<x:xmpmeta|Photoshop 3\.0|c2pa/i
-    .test(new TextDecoder('latin1').decode(buffer));
+  if (!fits(data.getUint16(26, true), width) || !fits(data.getUint16(28, true), height)) return reject('dimensions');
+  return reply(200, 1, buffer);
 }
 
 export default {
@@ -152,8 +207,7 @@ export default {
       stage = 'read';
       const image = await response.arrayBuffer();
       stage = 'validate';
-      if (!safeWebP(image, source.width, source.height, edge)) return reply(502, 1, undefined, 'unsafe-webp');
-      return reply(200, 1, image);
+      return await checkWebP(image, source.width, source.height, edge);
     } catch (error) {
       return transformFailure(stage, error);
     }

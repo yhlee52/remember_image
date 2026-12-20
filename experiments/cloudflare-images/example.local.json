@@ -45,7 +45,7 @@
     "streamedOver": 413
   },
   "guards": {
-    "rejectedOutputs": 9,
+    "rejectedOutputs": 17,
     "failedTransformsBlocked": 3,
     "optionsMatched": true,
     "authAndLimitCalls": 0,

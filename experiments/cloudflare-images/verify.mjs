@@ -30,6 +30,22 @@ async function confirmImages(mode) {
   }
 }
 
+function webpDiagnostic(headers) {
+  const field = key => headers.get('x-probe-webp-' + key) ?? '';
+  const issue = field('issue');
+  const details = {
+    chunks: field('chunks').split(',').filter(name => ['VP8', 'VP8L', 'VP8X', 'ICCP', 'ALPH',
+      'ANIM', 'ANMF', 'EXIF', 'XMP', 'IPTC', 'C2PA', 'JUMB', 'other'].includes(name)),
+    signals: field('signals').split(',').filter(name => ['exif-read', 'exif-unreadable', 'gps-match',
+      'artist', 'copyright', 'date', 'metadata-signature'].includes(name)),
+  };
+  if (['signature', 'riff-size', 'chunk-size', 'chunk-count', 'padding', 'metadata',
+    'layout', 'marker', 'frame', 'dimensions'].includes(issue)) details.issue = issue;
+  if (/^\d{1,9}$/.test(field('bytes'))) details.bytes = Number(field('bytes'));
+  if (/^\d{1,5}x\d{1,5}$/.test(field('frame'))) details.frame = field('frame');
+  return details;
+}
+
 async function verify(mode) {
   const remote = mode !== 'local';
   const checkOnly = mode === 'connect';
@@ -62,6 +78,7 @@ async function verify(mode) {
       report.unexpectedStatus = res.status;
       const block = res.headers.get('x-probe-block');
       if (['format', 'unsafe-webp', 'quota', 'transform'].includes(block)) report.block = block;
+      if (block === 'unsafe-webp') report.webp = webpDiagnostic(res.headers);
       const stage = res.headers.get('x-probe-stage');
       const category = res.headers.get('x-probe-category');
       const code = res.headers.get('x-probe-images-code');

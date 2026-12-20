@@ -180,21 +180,47 @@ export async function checkGuards(jpeg, webp, token) {
   assert.equal(blocked.get('x-probe-category'), 'access');
   assert(!JSON.stringify([...blocked]).includes(token));
 
-  const bad = [jpeg, webp.subarray(0, -1)];
-  for (const name of ['EXIF', 'XMP ', 'IPTC', 'C2PA', 'JUNK']) {
+  const bad = [[jpeg, 'signature'], [webp.subarray(0, -1), 'riff-size']];
+  for (const name of ['EXIF', 'XMP ', 'IPTC', 'C2PA', 'JUMB', 'ICCP', 'JUNK']) {
     const chunk = Buffer.concat([Buffer.from(name), Buffer.alloc(4)]);
     const copy = Buffer.concat([webp, chunk]);
     copy.writeUInt32LE(copy.length - 8, 4);
-    bad.push(copy);
+    bad.push([copy, ['ICCP', 'JUNK'].includes(name) ? 'layout' : 'metadata']);
   }
   for (const marker of ['SYNTHETIC-71', 'TEST-ONLY-71']) {
     const copy = Buffer.from(webp);
     copy.write(marker, 40);
-    bad.push(copy);
+    bad.push([copy, 'marker']);
   }
-  for (const bytes of bad) {
+  const invalidSize = Buffer.from(webp);
+  invalidSize.writeUInt32LE(0xffffffff, 16);
+  const invalidFrame = Buffer.from(webp);
+  invalidFrame[23] = 0;
+  const wrongWidth = Buffer.from(webp);
+  wrongWidth.writeUInt16LE(479, 26);
+  const badPad = Buffer.concat([webp, Buffer.from([74, 85, 78, 75, 1, 0, 0, 0, 1, 1])]);
+  badPad.writeUInt32LE(badPad.length - 8, 4);
+  bad.push([invalidSize, 'chunk-size'], [invalidFrame, 'frame'], [wrongWidth, 'dimensions'], [badPad, 'padding']);
+
+  // Real, decodable WebP fixtures for two distinct kinds of metadata retention.
+  const copyright = await sharp(jpeg).resize(480).withExif({ IFD0: { Copyright: 'TEST-ONLY-71' } }).webp().toBuffer();
+  const allExif = await sharp(jpeg).resize(480).keepExif().webp().toBuffer();
+  bad.push([copyright, 'metadata'], [allExif, 'metadata']);
+  for (const [bytes, issue] of bad) {
     output = () => ({ response: () => new Response(bytes, { headers: { 'Content-Type': 'image/webp' } }) });
-    await denied(new Request(url, { method: 'POST', headers, body: jpeg }), 502);
+    const info = await denied(new Request(url, { method: 'POST', headers, body: jpeg }), 502);
+    assert.equal(info.get('x-probe-block'), 'unsafe-webp');
+    assert.equal(info.get('x-probe-stage'), 'validate');
+    assert.equal(info.get('x-probe-webp-issue'), issue);
+    assert.equal(info.get('x-probe-webp-bytes'), String(bytes.length));
+    assert(!/SYNTHETIC-71|TEST-ONLY-71|2024:03:09|JUNK/.test(JSON.stringify([...info])));
+    if (bytes === copyright || bytes === allExif) {
+      assert.equal(info.get('x-probe-webp-chunks'), 'VP8X,VP8,EXIF');
+      assert.equal(info.get('x-probe-webp-frame'), '480x320');
+      const signals = info.get('x-probe-webp-signals').split(',');
+      assert(signals.includes('exif-read') && signals.includes('copyright'));
+      for (const tag of ['gps-match', 'artist', 'date']) assert.equal(signals.includes(tag), bytes === allExif);
+    }
   }
   assert.equal(calls, bad.length);
   return { rejectedOutputs: calls, failedTransformsBlocked: 3, optionsMatched: true,
