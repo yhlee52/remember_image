@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import probe, { checkRequest, type Env } from './index.ts';
 
-// Only used by the separate local comparison. No storage or cached images.
+// Used for the local comparison and the E4 trial. No storage or cached images.
 export class ImageProbe extends DurableObject<Env> {
   async fetch(request: Request) {
     const response = await probe.fetch(request, this.env);
