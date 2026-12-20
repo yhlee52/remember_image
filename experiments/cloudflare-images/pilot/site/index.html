@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Memory Map · 사진과 장소</title>
+  <link rel="icon" href="/vendor/mark.svg">
+  <link rel="stylesheet" href="/vendor/leaflet.css">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <button id="home" class="wordmark" aria-label="Memory Map 홈"><img src="/vendor/mark.svg" width="34" height="34" alt="">Memory Map</button>
+      <div id="top" hidden>
+        <label class="find"><span id="glass"></span><input id="search" type="search" placeholder="앨범 · 장소 · 사진 설명" aria-label="프로젝트에서 검색" maxlength="100"></label>
+        <button id="identity" data-act="admin" aria-label="관리와 내 정보"></button>
+        <button id="logout" title="이 탭 잠그기" aria-label="잠그기"></button>
+      </div>
+    </div>
+  </header>
+  <div id="login-panel">
+    <form id="login" hidden>
+      <img src="/vendor/landscape.svg" width="235" height="149" alt="">
+      <h1>내 기록 열기</h1>
+      <p>사진과 장소를 모아 보는 나만의 지도</p>
+      <label>운영자 접속키<input id="secret" type="password" autocomplete="current-password" required maxlength="64" placeholder="접속키를 붙여 넣으세요"></label>
+      <label id="otp-label" hidden>인증 앱 코드 또는 복구 코드<input id="otp" type="password" autocomplete="one-time-code" maxlength="64"></label>
+      <button type="submit" class="primary">앨범 열기</button>
+    </form>
+  </div>
+  <div id="shell" hidden>
+    <aside id="sidebar"></aside>
+    <main id="main"></main>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+  <dialog id="viewer" aria-label="사진 보기"></dialog>
+  <input id="pick" type="file" accept=".jpg,.jpeg,.heic,.heif,.webp,.png,image/jpeg,image/heic,image/heif,image/png,image/webp" hidden multiple>
+  <input id="import" type="file" accept=".zip,application/zip" hidden>
+</body>
+</html>

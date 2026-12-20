@@ -1,0 +1,234 @@
+import { validDate, validPin } from './metadata.mjs';
+import { jsonBody } from './album.mjs';
+
+const defaults = { nickname: '운영자', capacity: 1_000_000_000, maximum: 30, fileLimit: 20, warnings: [70,85,95] };
+const day = 86400000;
+const fields = ['hidden','region','exact'];
+const fail = (code = 400) => { throw new Response(null, { status: code }); };
+function text(value, max = 80, required = false) {
+  if (typeof value !== 'string' || value.length > max || (required && !value.trim())) fail();
+  return value.trim();
+}
+function oneOf(value, choices) {
+  if (!choices.includes(value)) fail();
+  return value;
+}
+function integer(n, min, max) {
+  if (!Number.isInteger(n) || n < min || n > max) fail();
+  return n;
+}
+function detail(album, auto, scope) {
+  return { album, auto, date: null, pin: 'auto', place: '', region: '', caption: '', scope, published: 0, deleted: 0 };
+}
+
+// Extra tables leave the original photos/files schema and IDs intact. Each
+// edit includes the version that the operator actually saw on that device.
+export class Library {
+  constructor(store) {
+    this.store = store;
+    this.sql = store.sql;
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS records (
+      kind TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(kind,id)
+    ) WITHOUT ROWID`);
+    if (!this.get('prefs','owner')) this.put('prefs','owner',defaults);
+  }
+  get(kind,id) {
+    if (typeof id !== 'string') return;
+    const r = this.sql.exec('SELECT version,data FROM records WHERE kind=? AND id=?',kind,id).toArray()[0];
+    return r && { ...JSON.parse(r.data), id, version: r.version };
+  }
+  all(kind) {
+    return this.sql.exec('SELECT id,version,data FROM records WHERE kind=?',kind).toArray()
+      .map(r => ({ ...JSON.parse(r.data), id:r.id, version:r.version }));
+  }
+  require(kind,id,version) {
+    const item = this.get(kind,id);
+    if (!item) fail(404);
+    if (version !== undefined && item.version !== version) fail(409);
+    return item;
+  }
+  put(kind,id,data) {
+    const { version, id: unused, ...value } = data;
+    this.sql.exec(`INSERT INTO records VALUES (?,?,1,?)
+      ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data, version=records.version+1`,kind,id,JSON.stringify(value));
+  }
+  remove(kind,id) {
+    this.sql.exec('DELETE FROM records WHERE kind=? AND id=?',kind,id);
+  }
+  settings() { return this.require('prefs','owner'); }
+  activeAlbum(id) {
+    const album = this.require('album',id);
+    const project = this.require('project',album.project);
+    if (project.archived || album.archived) fail(409);
+    return project;
+  }
+  attach(id, album, auto) {
+    const project = this.activeAlbum(album);
+    this.put('photo', id, detail(album,auto,project.scope));
+  }
+  overview() {
+    const prefs = this.settings();
+    const {used, photos} = this.store.list();
+    const byId = new Map(this.all('photo').map(d => [d.id,d]));
+    const reserved = this.store.reserved || 0;
+    return {
+      prefs, used, reserved, secondFactor: !!this.get('security','factor'),
+      projects: this.all('project'), albums: this.all('album'),
+      members: this.all('member'), roles: this.all('role'),
+      photos: photos.map(p => ({ ...byId.get(p.id), ...p })).filter(p => p.album),
+      warning: prefs.warnings.filter(n => (used+reserved)*100 >= n*prefs.capacity).at(-1) || 0,
+    };
+  }
+  clearCover(photo, id) {
+    const a = this.require('album',photo.album);
+    if (a.cover === id) this.put('album',a.id,{ ...a, cover:'' });
+  }
+  move(id, from, to) {
+    const d = this.require('photo',id);
+    if (d.deleted && d.deleted + 30 * day <= Date.now()) fail(410);
+    const updated = this.sql.exec('UPDATE photos SET state=? WHERE id=? AND state=?',to,id,from).rowsWritten;
+    if (updated) {
+      this.clearCover(d,id);
+      this.put('photo',id,{ ...d, published:0, deleted:to === 'trash' ? Date.now() : 0 });
+    }
+    return updated;
+  }
+  purge(id) {
+    if (this.store.status(id)?.state !== 'trash') fail(409);
+    this.sql.exec('DELETE FROM files WHERE photo=?',id);
+    this.sql.exec("DELETE FROM photos WHERE id=? AND state='trash'",id);
+    this.remove('photo',id);
+  }
+  nextExpiry() {
+    return this.sql.exec(`SELECT MIN(json_extract(data,'$.deleted')) AS oldest FROM records
+      WHERE kind='photo' AND json_extract(data,'$.deleted')>0`).one().oldest;
+  }
+  expire() {
+    const due = this.sql.exec(`SELECT id FROM records WHERE kind='photo'
+      AND json_extract(data,'$.deleted') BETWEEN 1 AND ? LIMIT 5`,Date.now()-30*day).toArray();
+    for (const {id} of due) this.store.atomic(() => this.purge(id));
+  }
+  editPhoto(cmd) {
+    const d = this.require('photo',cmd.id,cmd.version);
+    if (this.store.status(d.id)?.state !== 'visible') fail(409);
+    this.activeAlbum(d.album);
+    if (cmd.action === 'unpublish') {
+      this.clearCover(d,d.id);
+      this.put('photo',d.id,{ ...d,published:0 });
+      return;
+    }
+    const { date, pin } = cmd;
+    if (date !== null && (typeof date !== 'string' || !validDate(date))) fail();
+    if (pin !== 'auto' && pin !== null && !validPin(pin)) fail();
+    const scope = oneOf(cmd.scope,fields);
+    const album = cmd.album ?? d.album;
+    this.activeAlbum(album);
+    if (album !== d.album) {
+      this.clearCover(d,d.id);
+      d.published = 0;
+    }
+    this.put('photo',d.id,{ ...d,album,date,pin,scope,place:text(cmd.place,120),
+      region:text(cmd.region,80),caption:text(cmd.caption,1000) });
+  }
+  publish(cmd) {
+    const a = this.require('album',cmd.id,cmd.version);
+    this.activeAlbum(a.id);
+    if (!Array.isArray(cmd.photos) || !cmd.photos.length || cmd.photos.length > 1000) fail();
+    const selected = new Set();
+    const now = Date.now();
+    for (const item of cmd.photos) {
+      const d = this.require('photo',item.id,integer(item.version,1,Number.MAX_SAFE_INTEGER));
+      if (d.album !== a.id || d.published || this.store.status(d.id)?.state !== 'visible') fail(409);
+      selected.add(d.id);
+      this.put('photo',d.id,{ ...d, published:now });
+    }
+    if (!a.published && !selected.has(cmd.cover)) fail();
+    this.put('album',a.id,{ ...a, published:a.published || now,cover:a.published ? a.cover : cmd.cover });
+  }
+  command(c) {
+    if (!c || typeof c !== 'object') fail();
+    const { action, id, version } = c;
+    if (id && !Number.isInteger(version)) fail(409);
+    if (action === 'photo' || action === 'unpublish') return this.editPhoto(c);
+    if (action === 'publish') return this.publish(c);
+    if (action === 'purge') {
+      this.require('photo',id,version);
+      if (c.confirm !== id) fail();
+      return this.purge(id);
+    }
+    if (action === 'prefs') {
+      const old = this.require('prefs','owner',version);
+      if (!Array.isArray(c.warnings) || c.warnings.length !== 3) fail();
+      const warnings = c.warnings.map(n => integer(n,1,100));
+      if (!(warnings[0] < warnings[1] && warnings[1] < warnings[2])) fail();
+      this.put('prefs','owner',{ ...old, nickname:text(c.nickname,30,true), warnings,
+        capacity:integer(c.capacity,1_000_000,defaults.capacity),
+        maximum:integer(c.maximum,1,30), fileLimit:integer(c.fileLimit,1,20) });
+      return;
+    }
+    if (action === 'backup') {
+      this.put('prefs','owner',{ ...this.settings(), backup:Date.now() });
+      return;
+    }
+    if (action === 'member') {
+      if (id) this.require('member',id,version);
+      const key = id || crypto.randomUUID();
+      const name = text(c.name,30,true), email = text(c.email,160).toLowerCase();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail();
+      if (this.all('member').some(m => m.id !== key && ((email && m.email===email) || m.name===name))) fail(409);
+      this.put('member',key,{name,email});
+      return key;
+    }
+    if (action === 'forget') {
+      this.require('member',id,version);
+      for (const role of this.all('role')) if (role.member === id) this.remove('role',role.id);
+      this.remove('member',id);
+      return;
+    }
+    if (action === 'role') {
+      this.require('member',c.member);
+      this.require('project',c.project);
+      const key = c.project + '/' + c.member;
+      const old = this.get('role',key);
+      if ((old?.version ?? 0) !== version) fail(409);
+      if (c.role === 'none') this.remove('role',key);
+      else this.put('role',key,{project:c.project,member:c.member,role:oneOf(c.role,['admin','editor','viewer'])});
+      return;
+    }
+    if (action === 'project' || action === 'album') {
+      const item = id ? this.require(action,id,version) : { created:Date.now(), archived:false };
+      item.title = text(c.title,80,action === 'project') || '제목 없는 추억';
+      item.description = text(c.description,1000);
+      if (action === 'project') item.scope = oneOf(c.scope,fields);
+      else {
+        item.project ||= this.require('project',c.project).id;
+        if (this.require('project',item.project).archived) fail(409);
+        item.published ||= 0;
+        item.cover = c.cover ?? item.cover ?? '';
+        if (item.cover) {
+          const d = this.require('photo',item.cover);
+          if (d.album !== item.id || (item.published && !d.published) || this.store.status(d.id)?.state !== 'visible') fail(409);
+        }
+      }
+      const key = id || crypto.randomUUID();
+      this.put(action,key,item);
+      return key;
+    }
+    if (action === 'archive') {
+      const kind = oneOf(c.kind,['project','album']);
+      const item = this.require(kind,id,version);
+      this.put(kind,id,{ ...item, archived: !item.archived });
+      return;
+    }
+    fail();
+  }
+  async fetch(req) {
+    if (req.method === 'GET') {
+      return Response.json(this.overview());
+    }
+    const payload = await jsonBody(req,110000);
+    const id = this.store.atomic(() => this.command(payload));
+    return Response.json({id});
+  }
+}

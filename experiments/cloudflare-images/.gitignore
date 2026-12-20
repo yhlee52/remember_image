@@ -12,4 +12,5 @@ results/
 .probe-*/
 .pilot-data/
 .pilot-operator/
+pilot/site/vendor/
 dist/

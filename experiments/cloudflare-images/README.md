@@ -1,6 +1,6 @@
 # Memory Map Phase 7-3 · 사진 한 장의 비공개 변환 검사
 
-**[운영자용 웹 앨범](https://memory-map-solo.sekikai.workers.dev)** · [접속 방법과 저장 범위](pilot/README.md)를 확인한다. PC에서 프로그램을 실행할 필요가 없다. 아래 L·R·E 검사는 웹 앨범과 별개다.
+**[Memory Map 개인 사진 지도](https://memory-map-solo.sekikai.workers.dev)** 에서 프로젝트를 만들고 멤버·앨범·시간 기록·지도를 관리할 수 있다. [처음 사용하기와 백업 안내](pilot/README.md)를 참고한다. PC에서 프로그램을 실행할 필요가 없다. 아래 L·R·E 검사는 개인 사진 지도와 별개다.
 
 이 폴더 안에서 합성 JPEG를 만들어 검사한다. 후속 HEIC 검사에서만 합성 JPEG로 HEIC 한 장을 만든다. 개인 사진, 파일 경로, 외부 URL은 입력받지 않는다. 기존 데스크톱 앱의 설치나 실행은 필요 없다.
 

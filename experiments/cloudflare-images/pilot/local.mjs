@@ -34,8 +34,14 @@ export async function start(directory, port = 0, cloudTestKey = null) {
   const mainModule = cloudTestKey ? 'cloud.mjs' : 'worker.mjs';
   const className = cloudTestKey ? 'Album' : 'Converter';
   const modules = {};
-  for (const file of [mainModule, 'album.mjs', 'image.mjs']) {
-    modules[file] = { type: 'esm', contents: await readFile(resolve(root, file), 'utf8') };
+  for (const file of [mainModule, 'album.mjs', 'image.mjs', ...(cloudTestKey ? ['library.mjs','metadata.mjs','security.mjs'] : [])]) {
+    const code = await readFile(resolve(root, file), 'utf8');
+    modules[file] = { type: 'esm', contents: code.replace("from 'exifr'", "from './exifr.mjs'").replace("from 'otpauth'","from './otp.mjs'") };
+  }
+  if (cloudTestKey) {
+    await import('./prepare.mjs');
+    modules['otp.mjs'] = { type: 'esm', contents: await readFile(resolve(root,'../node_modules/otpauth/dist/otpauth.esm.min.js'),'utf8') };
+    modules['exifr.mjs'] = { type: 'esm', contents: await readFile(resolve(root, '../node_modules/exifr/dist/full.esm.mjs'),'utf8') };
   }
   const mf = new Miniflare({
     host: '127.0.0.1', port, resourcePersistencePath: directory, unsafeLocalExplorer: false,
@@ -59,7 +65,7 @@ export async function start(directory, port = 0, cloudTestKey = null) {
           }),
         },
         exports: { [className]: { type: 'durable-object', storage: 'sqlite' } },
-        assets: { directory: resolve(root, 'web'), hasUserWorker: true, runWorkerFirst: true },
+        assets: { directory: resolve(root, cloudTestKey ? 'site' : 'web'), hasUserWorker: true, runWorkerFirst: true },
       },
       dev: { rootPath: root, outboundService: { type: 'fetcher', handler: () => new Response(null, { status: 403 }) } },
     }],

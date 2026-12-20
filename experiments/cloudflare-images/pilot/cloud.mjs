@@ -1,13 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
 import { albumRequest, digest, entry, handle } from './album.mjs';
 import { convert } from './image.mjs';
+import { Library } from './library.mjs';
+import { metadata } from './metadata.mjs';
+import { guard } from './security.mjs';
 
-// A single operator owns a single album. Keep the upload and both renditions in
-// one SQLite transaction. Split large files below the per-row size ceiling.
+// A new, private workspace. Never take the object name from the browser.
+const workspace = 'personal-projects-v1';
 export class Album extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.capacity = 1_000_000_000;
     this.sql = ctx.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS photos (
       id TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, digest TEXT NOT NULL,
@@ -18,26 +20,53 @@ export class Album extends DurableObject {
       photo TEXT NOT NULL REFERENCES photos(id), kind TEXT NOT NULL, part INTEGER NOT NULL,
       data BLOB NOT NULL, PRIMARY KEY (photo,kind,part)
     ) WITHOUT ROWID`);
+    this.library = new Library(this);
   }
 
+  atomic(fn) { return this.ctx.storage.transactionSync(fn); }
+  get capacity() { return this.library.settings().capacity; }
+  reserve(album,size) {
+    this.library.activeAlbum(album);
+    const prefs = this.library.settings();
+    if (size > prefs.fileLimit * 1_000_000) throw new Response(null,{status:413});
+    if (size + this.used() > prefs.capacity) throw new Response(null,{status:507});
+    this.reserved = size;
+  }
+  async schedule() {
+    const oldest = this.library.nextExpiry();
+    if (oldest) await this.ctx.storage.setAlarm(Math.max(Date.now()+1000, oldest+30*86400000));
+  }
+  async alarm() {
+    this.library.expire();
+    await this.schedule();
+  }
   async fetch(req) {
-    const upload = req.method === 'POST' && new URL(req.url).pathname === '/api/photos';
+    const denied = await guard(req,this.library);
+    if (denied) return denied;
+    const path = new URL(req.url).pathname;
+    if (path === '/api/library') return handle(() => this.library.fetch(req));
+    const upload = req.method === 'POST' && path === '/api/photos';
     if (upload && this.uploading) return new Response(null, { status: 409 });
     if (upload) this.uploading = true;
     try { return await handle(() => albumRequest(req, this)); }
-    finally { if (upload) this.uploading = false; }
+    finally { if (upload) { this.uploading = false; this.reserved = 0; } }
   }
 
   convert(_id, original) { return convert(this.env, original); }
   find(key) {
-    return this.sql.exec('SELECT id,digest,state FROM photos WHERE request=?', key).toArray()[0];
+    const r = this.sql.exec('SELECT id,digest,state FROM photos WHERE request=?', key).toArray()[0];
+    if (r) r.album = this.library.require('photo',r.id).album;
+    return r;
   }
   used() {
     return this.sql.exec('SELECT COALESCE(SUM(bytes),0) AS total FROM photos').one().total;
   }
-  save({ id, key, sha, bytes, format, original, view, thumb }) {
+  async save({ id, key, sha, bytes, format, original, view, thumb, album }) {
+    const auto = await metadata(original);
+    if (original.byteLength > this.library.settings().fileLimit * 1_000_000) return 413;
     if (this.used() + bytes > this.capacity) return 507;
     this.ctx.storage.transactionSync(() => {
+      this.library.attach(id,album,auto);
       this.sql.exec("INSERT INTO photos VALUES (?,?,?,?,?,?,'visible')", id, key, sha, Date.now(), bytes, format);
       for (const [kind, data] of [['original', new Uint8Array(original)], ['view', view], ['thumb', thumb]]) {
         const size = 1_000_000;
@@ -50,12 +79,14 @@ export class Album extends DurableObject {
   }
   list() {
     return {
-      photos: this.sql.exec('SELECT id,created,state,format FROM photos ORDER BY created DESC').toArray(),
+      photos: this.sql.exec('SELECT id,created,state,format,bytes,digest FROM photos ORDER BY created DESC').toArray(),
       used: this.used(),
     };
   }
-  move(id, from, to) {
-    return this.sql.exec('UPDATE photos SET state=? WHERE id=? AND state=?', to, id, from).rowsWritten;
+  async move(id, from, to) {
+    const result = this.atomic(() => this.library.move(id,from,to));
+    if (result && to === 'trash') await this.schedule();
+    return result;
   }
   status(id) {
     return this.sql.exec('SELECT format,state FROM photos WHERE id=?', id).toArray()[0];
@@ -76,6 +107,6 @@ export default entry(
   (req, env) => {
     const forwarded = new Request(req);
     forwarded.headers.delete('authorization');
-    return env.ALBUM.getByName('owner').fetch(forwarded);
+    return env.ALBUM.getByName(workspace).fetch(forwarded);
   },
 );

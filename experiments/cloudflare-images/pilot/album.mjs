@@ -1,11 +1,10 @@
 const fail = status => { throw new Response(null, { status }); };
-const limit = 20_000_000;
 export async function digest(bytes) {
   const out = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return Array.from(out, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function readOriginal(req) {
+async function readBytes(req,limit) {
   if (!req.body) fail(400);
   const header = req.headers.get('content-length');
   if (header !== null) {
@@ -27,16 +26,26 @@ async function readOriginal(req) {
   return buffer.buffer.slice(0, offset);
 }
 
+export async function jsonBody(req,limit) {
+  if (req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') fail(400);
+  const body = await readBytes(req,limit);
+  try { return JSON.parse(new TextDecoder().decode(body)); }
+  catch { fail(400); }
+}
+
 async function upload(req, store) {
   const key = req.headers.get('x-upload-id');
   if (!/^[a-f0-9-]{36}$/.test(key ?? '')) fail(400);
-  const original = await readOriginal(req);
+  const album = req.headers.get('X-Album');
+  if (store.reserve && !album) fail(400);
+  const original = await readBytes(req,20_000_000);
   const sha = await digest(original);
   const old = await store.find(key);
   if (old) {
-    if (old.digest !== sha || old.state !== 'visible') fail(409);
+    if (old.digest !== sha || old.state !== 'visible' || (old.album && old.album !== album)) fail(409);
     return Response.json({ id: old.id });
   }
+  store.reserve?.(album, original.byteLength);
   const id = crypto.randomUUID();
   const copies = await store.convert(id, original);
   if (copies.error) return new Response(null, {
@@ -44,7 +53,7 @@ async function upload(req, store) {
   });
   const { view, thumb, format } = copies;
   const bytes = original.byteLength + view.length + thumb.length;
-  const status = await store.save({ id, key, sha, bytes, format, original, view, thumb });
+  const status = await store.save({ id, key, sha, bytes, format, original, view, thumb, album });
   if (status !== 201) fail(status);
   return Response.json({ id }, { status });
 }
@@ -84,12 +93,12 @@ export async function handle(fn) {
   catch (error) { result = error instanceof Response ? error : new Response(null, { status: 503 }); }
   const response = new Response(result.body, result);
   response.headers.set('Cache-Control', 'private, no-store');
-  response.headers.set('Referrer-Policy', 'no-referrer');
+  response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Cross-Origin-Resource-Policy', 'same-origin');
   response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
   response.headers.set('Content-Security-Policy',
-    "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    "default-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   return response;
 }
 
