@@ -102,22 +102,24 @@ async function readSource(request: Request, length: string | null) {
 
 // A JPEG decoder can accept truncated scans or ignore a second appended JPEG.
 // Only accept the exact synthetic inputs generated for this run, even in R.
-async function inspectSource(bytes: Uint8Array, hashes: string) {
+async function inspectSource(bytes: Uint8Array, hashes: string[]) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  const entry = hashes.find(value => value === hex || value.startsWith('heic:' + hex + ':'));
+  if (!entry) return;
   let metadata = bytes;
-  if (hashes.startsWith('heic:')) {
+  if (entry.startsWith('heic:')) {
     // Only the exact HEVC sample decoded by make-heic.py. Its final EXIF
     // segment was compared byte for byte with the source before startup.
-    const [, expected, length] = hashes.split(':');
+    const [, , length] = entry.split(':');
     const size = Number(length);
     const start = bytes.length - size;
-    if (expected !== hex || !Number.isInteger(size) || size < 14 || size > 65536 || start < 12 ||
+    if (!Number.isInteger(size) || size < 14 || size > 65536 || start < 12 ||
         String.fromCharCode(...bytes.subarray(4, 12)) !== 'ftypheic' ||
         String.fromCharCode(...bytes.subarray(start, start + 6)) !== 'Exif\0\0') return;
     metadata = bytes.slice(start + 6);
   } else if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff ||
-      bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9 || !hashes.split(',').includes(hex)) return;
+      bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) return;
 
   const tags = await exifr.parse(metadata, { translateValues: false, reviveValues: false });
   if (tags?.DateTimeOriginal !== '2024:03:09 14:07:05' ||
@@ -303,9 +305,12 @@ export function checkRequest(request: Request, env: Env) {
   if (length !== null && !/^\d+$/.test(length)) return reply(400);
   if (Number(length) > limit) return reply(413);
   if (!env.PROBE_HASHES?.trim()) return reply(422);
-  const type = env.PROBE_HASHES.startsWith('heic:') ? 'image/heic' : 'image/jpeg';
-  if (request.headers.get('Content-Type') !== type) return reply(415);
-  return { ...target, length };
+  // A single trial can allow both formats. Never match a digest across types.
+  const type = request.headers.get('Content-Type');
+  const hashes = env.PROBE_HASHES.split(',').filter(value =>
+    value.startsWith('heic:') ? type === 'image/heic' : type === 'image/jpeg');
+  if (!hashes.length) return reply(415);
+  return { ...target, length, hashes };
 }
 
 export default {
@@ -317,7 +322,7 @@ export default {
     try {
       bytes = await readSource(request, target.length);
       if (bytes instanceof Response) return bytes;
-      source = await inspectSource(bytes, env.PROBE_HASHES);
+      source = await inspectSource(bytes, target.hashes);
       if (!source) return reply(422);
     } catch {
       return reply(422);

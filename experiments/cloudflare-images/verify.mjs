@@ -62,6 +62,7 @@ function webpDiagnostic(headers) {
 async function verify(mode, remote) {
   const followup = mode === 'followup' || mode === 'local-followup';
   const heic = mode === 'heic';
+  const localObject = mode === 'local-followup';
   const checkOnly = mode === 'connect';
   const viewOnly = mode === 'view';
   const testCopies = mode === 'copies' || followup || heic;
@@ -109,6 +110,7 @@ async function verify(mode, remote) {
     }
     assert.equal(res.status, status);
     assert.equal(calls, status === 200 ? '1' : '0');
+    if (localObject) assert.equal(res.headers.get('x-probe-processor'), status === 200 ? 'object' : null);
     if (testCopies && status === 200) {
       const source = res.headers.get('x-probe-copy');
       assert(source === 'vp8' || source === 'direct');
@@ -154,7 +156,10 @@ async function verify(mode, remote) {
             samples = { heic: sample.bytes };
             hashes = sample.hashes;
             report.inputs = { heic: sample.info };
-          } else report.heicInput = { ...sample.info, conversion: '미실행' };
+          } else {
+            hashes += ',' + sample.hashes;
+            report.heicInput = { ...sample.info, conversion: '미실행' };
+          }
         } catch (error) {
           if (heic || error.message !== 'missing HEIC encoder') throw error;
           report.heicInput = { status: '미실행', reason: 'HEIC 인코더 미설치' };
@@ -210,7 +215,8 @@ async function verify(mode, remote) {
       report.guards = await checkGuards(jpeg, thumb, token);
       start('06 · 축소 제한 및 회전 방향');
       report.orientation = await checkOrientation(samples, request);
-    });
+    }, { localObject });
+    if (localObject) report.processor = 'Durable Object';
     start('서버 종료 및 포트 반환');
     await checkPorts();
     report.status = '통과';

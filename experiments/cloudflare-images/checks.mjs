@@ -83,10 +83,18 @@ export async function heicSample(jpeg, token) {
   assert.equal((await submit(bytes, 'image/heic', hash(jpeg))).status, 415);
   assert.equal((await submit(bytes.subarray(0, -1), 'image/heic', hashes)).status, 422);
   assert.equal((await submit(bytes, 'image/heic', 'heic:' + hash(bytes) + ':20')).status, 422);
+  const mixed = hash(jpeg) + ',' + hashes;
+  assert.equal((await submit(bytes, 'image/jpeg', mixed)).status, 422);
+  assert.equal((await submit(jpeg, 'image/heic', mixed)).status, 422);
+  assert.equal((await submit(input, 'image/jpeg', mixed)).status, 422);
   assert.equal(received, undefined);
-  const stopped = await submit(bytes, 'image/heic', hashes);
-  assert.equal(stopped.headers.get('x-probe-stage'), 'input');
-  assert(bytes.equals(Buffer.from(await received.arrayBuffer())));
+  for (const [body, type, allow] of [
+    [bytes, 'image/heic', hashes], [bytes, 'image/heic', mixed], [jpeg, 'image/jpeg', mixed],
+  ]) {
+    const stopped = await submit(body, type, allow);
+    assert.equal(stopped.headers.get('x-probe-stage'), 'input');
+    assert(body.equals(Buffer.from(await received.arrayBuffer())));
+  }
   return { bytes, hashes, info: { ...info, bytes: bytes.length, format: 'HEIC', decoded: true, workerInput: true } };
 }
 
