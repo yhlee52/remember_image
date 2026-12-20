@@ -1,0 +1,109 @@
+# Memory Map Phase 7-3 · 사진 한 장의 비공개 변환 검사
+
+이 폴더 안에서 합성 JPEG를 만들어 검사한다. 개인 사진, 파일 경로, 외부 URL은 입력받지 않는다. 기존 데스크톱 앱의 설치나 실행은 필요 없다.
+
+| 단계 | Worker / 변환 위치 | 실행 범위 |
+| --- | --- | --- |
+| L | PC / 로컬 시뮬레이터 | 계정 없이 자동 검사한다. |
+| R | PC / Cloudflare Images | 본인 확인 후 합성 JPEG 한 장으로 최대 3회 변환한다. |
+| E | Cloudflare / Cloudflare Images | 별도 승인 전에는 아래 측정 계획까지만 진행한다. |
+
+## 1. Windows PowerShell에서 L 실행
+
+1. [Node.js 24 LTS](https://nodejs.org/en/download)를 설치한다. npm이 함께 설치된다. [Wrangler가 공식 지원하는 Windows 환경](https://developers.cloudflare.com/workers/wrangler/install-and-update/)은 Windows 11이다.
+2. 작업 브랜치 `codex/phase-7-3-image-probe`의 `experiments\cloudflare-images` 폴더를 파일 탐색기로 연다. 주소 표시줄에 `powershell`을 입력하고 Enter를 누른다.
+3. 아래 명령을 **한 줄씩** 실행한다. `node` 버전은 `v24`로 시작하는지, 현재 폴더에 `verify.mjs`가 있는지 확인한다. `npm.cmd`는 PowerShell 실행 정책을 바꾸지 않고 사용할 수 있다.
+
+```powershell
+node --version
+npm.cmd --version
+Get-Item .\verify.mjs
+npm.cmd ci
+npm.cmd run verify:local
+```
+
+처음 설치할 때는 npm 패키지를 내려받을 인터넷 연결이 필요하다. 이미 설치했다면 마지막 한 줄만 다시 실행한다. 브라우저나 두 번째 터미널을 열 필요가 없다.
+
+마지막 JSON의 `phase`가 `L`, `binding`이 `env.IMAGES Images local`, `status`가 `통과`인지 확인한다. [시간을 뺀 예시](example.local.json)와 비교할 수 있다. 최근 기록은 `results/local.json`에 덮어쓴다.
+
+### macOS / Linux
+
+[Wrangler 운영체제 요구사항](https://developers.cloudflare.com/workers/wrangler/install-and-update/)과 Node.js 24 LTS를 확인한다. 저장소 최상위 폴더에서 시작한다.
+
+```sh
+cd experiments/cloudflare-images
+npm ci
+npm run verify:local
+```
+
+## 2. R은 본인이 전송할 때만 실행
+
+1. 먼저 L을 통과한다. [Cloudflare 대시보드](https://dash.cloudflare.com/)에서 대상 계정, Workers·Images의 무료 상태와 남은 제공량을 확인한다. [Images 사용량](https://developers.cloudflare.com/images/pricing/)이 반영될 수 있다. 결제, 카드 등록, 유료 활성화가 필요하거나 계정이 불분명하면 중단한다.
+2. L과 같은 폴더에서 아래 명령을 한 줄씩 실행한다. 로그인은 본인 브라우저에서 승인한다. `whoami`가 표시하는 계정을 본인 PC에서만 확인한다. 비밀번호, 토큰, 일회용 코드, 인증 링크, 로그인 화면이나 계정 출력은 공유하지 않는다.
+
+```powershell
+npx.cmd wrangler login
+npx.cmd wrangler whoami
+```
+
+3. 원하는 계정이 맞고 합성 사진 전송에 동의할 때만 아래 명령을 실행한다.
+
+```powershell
+npm.cmd run verify:images
+```
+
+macOS / Linux에서는 같은 순서로 `npx wrangler login`, `npx wrangler whoami`, `npm run verify:images`를 실행한다.
+
+4. 안내문을 읽고 전송을 승인할 때만 대문자 `IMAGES`를 입력하고 Enter를 누른다. 빈 줄이나 다른 입력, 비대화형 터미널, CI에서는 서버를 시작하지 않는다. 확인 전에는 검사기가 원격 바인딩에 연결하지 않는다.
+5. `env.IMAGES Images remote` 표시를 확인한다. Worker는 PC에서 실행한다. 먼저 본문 없는 인증 실패 요청 2건을 PC에서 검사한다. 이어서 가상 GPS와 촬영일이 포함된 **동일 합성 JPEG 바이트**를 감상용, 썸네일, 다운로드용으로 한 번씩만 전송한다. 첫 오류에서 정지하며 자동 재시도하지 않는다. 앱 저장소에는 보관하지 않는다.
+6. `results/images-숫자.json`에서 `binding`, `status`, `attempts`(변환 요청 시도), `reportedTransforms`(Worker 응답으로 확인한 호출 수), `copies`(크기와 메타데이터 검사)를 확인한다. 성공 시 두 횟수는 각각 3이다. 통신이 중단되면 실제 처리 건수는 미확인이다. 사용량·요금은 대시보드 집계 후 시험 전후의 차이를 별도 기록한다. 집계 전에는 `미확인`으로 둔다.
+
+**R 후속 08**은 첫 시험 통과 후 별도 실행으로 계획한다. 20MB 경계, HEIC·HEIF 변형, 회전, 고화소별로 비식별 표본과 지원 여부, 호출 예산을 먼저 확인한다. 현재 명령은 JPEG 한 장만 허용한다. 지원되지 않는 형식이나 준비되지 않은 표본에는 미실행 사유를 남긴다.
+
+## 3. 검사 내용과 결과 해석
+
+| POST 경로 | 요청한 WebP 품질 | 3,024 × 2,016 표본의 기대 해상도 |
+| --- | --- | --- |
+| `/probe/view` | 82 | 2,048 × 1,365 |
+| `/probe/thumb` | 82 | 480 × 320 |
+| `/probe/download` | 95 | 3,024 × 2,016 |
+
+- 매 요청에 JPEG 한 장과 출력 한 종류를 대응시킨다. 가로·세로에 같은 상한과 `scale-down`을 적용한다. 감상용 짧은 변은 계산값 1,365.333…에서 올림된 1,366도 허용하고 근거를 기록한다. 다운로드는 별도 요청에서만 만든다.
+- L은 타입 검사 → Wrangler `deploy --dry-run` 번들 검사 → 표본 생성 → `dev --local` → 검사 → 서버 종료와 포트 반환 확인 순서다. [Wrangler의 로컬 모드](https://developers.cloudflare.com/workers/wrangler/commands/workers/)로 원격 바인딩을 끈다. R은 [원격 바인딩](https://developers.cloudflare.com/workers/local-development/) 설정에서 `images.remote`만 켜고 `--local`과 `--remote`를 모두 생략한다. 두 설정 모두 미리보기 URL과 workers.dev를 끈다.
+- 실행마다 32바이트 난수로 인증값을 만든다. 자식 프로세스 환경과 요청의 Authorization 헤더에만 전달하며 파일로 남기지 않는다. 빈 인증값, 누락, 불일치는 본문을 읽기 전 거부한다. 두 포트는 `127.0.0.1` 전용이며 자식 프로세스의 기동 신호와 바인딩 모드를 확인한다.
+- [Images 입력 한도](https://developers.cloudflare.com/images/get-started/limits/) 시험에서는 1MB를 1,000,000바이트로 계산한다. 선언한 길이와 실제 스트림을 모두 검사한다. 이번 실행에서 생성한 JPEG의 SHA-256만 허용한다. JPEG 표식과 원본 EXIF의 촬영일·가상 위치 등을 확인하고 판독 실패도 차단한다.
+- [Images 바인딩의 메타데이터 제약](https://developers.cloudflare.com/images/optimization/features/#metadata) 때문에 Worker가 RIFF·WebP 길이, 단일 불투명 VP8 영상 청크, 해상도와 표식을 확인한다. 추가 청크, 원본 반환, 안전성을 판단할 수 없는 결과는 차단한다. 성공 시에만 `200`, `image/webp`, `private, no-store`로 사본을 보낸다. 실패 응답에는 사진을 담지 않는다.
+- 검사기는 sharp로 별도 디코딩하고 해상도, EXIF·XMP·IPTC, 추가 청크와 표식을 대조한다. R에서는 사본을 재인코딩하지 않는다. L의 모의 검사로 바인딩에 전달한 품질값을 확인한다. 실제 인코더의 결과와 요금, 서버 CPU는 L에서 판단할 수 없다.
+- L의 변환 6회는 기본 3종과 20MB, 작은 사진, 회전 사진 각 1회다. APP15 패딩 전후 픽셀 일치는 전송량 경계만 검증한다. 회전은 EXIF 방향 6인 사진의 네 모서리를 시계 방향 90도 기준과 대조한다.
+
+### 2026-12-20 로컬 기록
+
+기준은 `origin/codex/memory-map-planning`의 `e5222a6`이다. Windows x64 빌드 19045, Node.js 24.16.0, npm 11.13.0, Wrangler 4.176.0, sharp 0.35.5, exifr 7.1.3, TypeScript 5.9.3에서 확인했다. 예비 시험의 sharp 0.34.5에 npm 보안 경고가 있어 [수정 버전](https://github.com/advisories/GHSA-wq5f-xc86-pv6w)으로 고정했다.
+
+| ID | 환경 및 판정 | 확인한 근거 |
+| --- | --- | --- |
+| 01 | L 통과 | 잠금 파일 재설치, 타입·번들 검사, 반복 실행, 종료 후 포트 반환 |
+| 02 | L 통과 · R 미실행 | 인증 누락·오류 각각 401, 변환 0회 |
+| 03 | L 통과 · R 미실행 | 원본 조건 일치, WebP 3종 디코딩·해상도·메타데이터 검사 통과. 표 순서로 426,498 / 6,252 / 1,504,094바이트 |
+| 04 | L 통과 | 20,000,000바이트 200, 20,000,001바이트는 길이 유무와 관계없이 413 |
+| 05 | L 통과 | 위장·손상·연결된 JPEG 거부, 모의 변환 오류 3건 및 위험 출력 9건 차단 |
+| 06 | L 통과 | 작은 사진 240 × 160 유지, 회전 후 320 × 480과 네 모서리 일치 |
+| 07 | R 미실행 | 본인 로그인과 전송 확인 대기. 실제 변환·사용량·요금 미확인 |
+| 08 | R 후속 미실행 | 첫 R 통과와 별도 표본 준비 대기 |
+| 09 | E 미실행 | 배포 승인 전. CPU·외부 접근 차단 미확인 |
+
+원본은 명세와 같은 2,074,770바이트다. Linux 예비값 `b9f61a6a11fd2871862e805d832bd51dfbc6b8705b5992e5f4152e901541e644`와 Windows 관측값 `1acf94136c91156087495a48fc0f31e66ae516b3bcf02a6c7b9f5d23a84f83a8`은 다르다. `matchesReference: false`는 바이트 비교 불일치다. 원인은 미확인이며 같은 생성 조건으로 비교했다.
+
+## 4. 실패 대응과 정리
+
+- 명령을 찾지 못하면 PowerShell을 다시 열고 `node --version`, `npm.cmd --version`을 확인한다. 모듈 오류가 나면 이 폴더에서 `npm.cmd ci`를 실행한다. 버전 확인은 `npm.cmd ls --depth=0`으로 한다.
+- 포트 충돌 시 기존 서버로 요청하지 않고 끝난다. `Get-NetTCPConnection -LocalPort 18733,19733 -ErrorAction SilentlyContinue`로 확인한다. 본인이 시작한 중복 검사만 닫는다. 실험 폴더에 별도 `.env`, `.dev.vars` 파일을 두지 않는다.
+- 실패 시 `failedStep`, `unexpectedStatus`, `block`을 확인한다. `format`은 응답 형식 오류, `unsafe-webp`는 청크·해상도·표식 등 검증 실패, `quota`는 한도 오류, `transform`은 변환 실패다. R의 시작 정보가 불분명하면 전송을 보류한다. 로그인, 대상 계정, Images 사용 가능 여부와 잔여량부터 확인하고 무작정 재실행하지 않는다.
+- 검사 도중에는 Ctrl+C로 중단할 수 있다. 원본과 사본은 메모리에서만 처리한다. 종료 후 필요하면 **이 실험 폴더 안의** `results`, `.wrangler`, `node_modules`만 탐색기에서 지운다. 로그인 세션까지 종료하려면 의존성을 지우기 전에 `npx.cmd wrangler logout`을 실행한다. macOS / Linux는 `npx wrangler logout`을 쓴다.
+
+## 5. E는 별도 승인 후에만 측정
+
+1. 시험용 Worker 하나의 계정·이름, HTTPS 접근 제한, 임시 인증값과 허용 표본 해시, 요청 수, 정리 범위를 먼저 승인받는다. 미리보기 URL을 끄고 처음부터 인증값이 비어 있으면 전부 거부한다. 무인증·오인증 요청이 변환 전에 차단되는지 먼저 확인한다.
+2. 같은 합성 JPEG로 첫 요청과 소수의 반복 요청을 나눈다. [Worker Metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/)의 CPU 시간, 대기를 포함한 경과 시간, 클라이언트 체감 시간, CPU 초과 오류 수를 구분한다. 표본 수와 통계 한계를 함께 적는다.
+3. [무료 HTTP 요청당 CPU 10ms 기준](https://developers.cloudflare.com/workers/platform/limits/)과 비교한다. 여유가 부족하거나 초과 오류가 있으면 해시·EXIF 처리와 변환을 분리해 측정한다. L과 R의 응답 속도로 판정하지 않는다.
+4. 승인된 시험 자원만 닫고 임시 인증값을 폐기한다. 외부 접근 차단과 사용량 및 요금 집계 여부를 확인한다. 집계 전 금액은 미확인으로 남긴다.

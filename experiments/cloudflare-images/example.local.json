@@ -1,0 +1,66 @@
+{
+  "phase": "L",
+  "node": "v24.16.0",
+  "binding": "env.IMAGES Images local",
+  "attempts": 6,
+  "reportedTransforms": 6,
+  "copies": {
+    "view": {
+      "width": 2048,
+      "height": 1365,
+      "bytes": 426498,
+      "metadataClean": true
+    },
+    "thumb": {
+      "width": 480,
+      "height": 320,
+      "bytes": 6252,
+      "metadataClean": true
+    },
+    "download": {
+      "width": 3024,
+      "height": 2016,
+      "bytes": 1504094,
+      "metadataClean": true
+    }
+  },
+  "billing": "해당 없음",
+  "fixture": {
+    "bytes": 2074770,
+    "width": 3024,
+    "height": 2016,
+    "sha256": "1acf94136c91156087495a48fc0f31e66ae516b3bcf02a6c7b9f5d23a84f83a8",
+    "matchesReference": false,
+    "sampleMetadataMatched": true
+  },
+  "auth": {
+    "missing": 401,
+    "invalid": 401,
+    "transforms": 0
+  },
+  "limit": {
+    "samePixels": true,
+    "atLimit": 200,
+    "over": 413,
+    "streamedOver": 413
+  },
+  "guards": {
+    "rejectedOutputs": 9,
+    "failedTransformsBlocked": 3,
+    "optionsMatched": true,
+    "authAndLimitCalls": 0,
+    "streamCancelled": true
+  },
+  "orientation": {
+    "small": [
+      240,
+      160
+    ],
+    "orientation6": [
+      320,
+      480
+    ],
+    "cornersMatched": 4
+  },
+  "status": "통과"
+}
