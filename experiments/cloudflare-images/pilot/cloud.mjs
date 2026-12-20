@@ -4,12 +4,15 @@ import { convert } from './image.mjs';
 import { Library } from './library.mjs';
 import { metadata } from './metadata.mjs';
 import { guard } from './security.mjs';
+import { fileRequest,readChunks,selectStore } from './files.mjs';
 
 // A new, private workspace. Never take the object name from the browser.
 const workspace = 'personal-projects-v1';
 export class Album extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.catalog = ctx.id.equals(env.ALBUM.idFromName(workspace));
+    if (!this.catalog) return;
     this.sql = ctx.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS photos (
       id TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, digest TEXT NOT NULL,
@@ -20,27 +23,50 @@ export class Album extends DurableObject {
       photo TEXT NOT NULL REFERENCES photos(id), kind TEXT NOT NULL, part INTEGER NOT NULL,
       data BLOB NOT NULL, PRIMARY KEY (photo,kind,part)
     ) WITHOUT ROWID`);
+    // A route without a matching photo is an interrupted upload or a pending
+    // deletion. The alarm retries its idempotent removal even after a restart.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS routes (
+      photo TEXT PRIMARY KEY, slot INTEGER NOT NULL, bytes INTEGER NOT NULL
+    )`);
     this.library = new Library(this);
   }
 
   atomic(fn) { return this.ctx.storage.transactionSync(fn); }
   get capacity() { return this.library.settings().capacity; }
   reserve(album,size) {
-    this.library.activeAlbum(album);
+    const project=this.library.activeAlbum(album);
     const prefs = this.library.settings();
     if (size > prefs.fileLimit * 1_000_000) throw new Response(null,{status:413});
-    if (size + this.used() > prefs.capacity) throw new Response(null,{status:507});
+    this.reservedFor=project.id;
     this.reserved = size;
+    this.library.checkSpace(prefs.capacity,true);
   }
-  async schedule() {
+  store(slot) { return this.env.ALBUM.getByName(workspace+'-files-'+slot); }
+  async schedule(cleanup=false) {
     const oldest = this.library.nextExpiry();
-    if (oldest) await this.ctx.storage.setAlarm(Math.max(Date.now()+1000, oldest+30*86400000));
+    const next=oldest ? Math.max(Date.now()+1000,oldest+30*86400000) : Infinity;
+    const when=cleanup?Math.min(next,Date.now()+60000):next;
+    if (!Number.isFinite(when)) return;
+    const current=await this.ctx.storage.getAlarm();
+    if (!current || current>when) await this.ctx.storage.setAlarm(when);
+  }
+  orphans() {
+    return this.sql.exec(`SELECT r.photo,r.slot FROM routes r LEFT JOIN photos p ON p.id=r.photo
+      WHERE p.id IS NULL LIMIT 6`).toArray();
   }
   async alarm() {
+    if (!this.catalog) return;
     this.library.expire();
-    await this.schedule();
+    try {
+      for(const {photo,slot} of this.orphans()) {
+        if (photo===this.saving) continue;
+        const res=await this.store(slot).fetch('https://files.internal/'+photo,{method:'DELETE'});
+        if (res.ok) this.sql.exec('DELETE FROM routes WHERE photo=?',photo);
+      }
+    } finally { await this.schedule(this.orphans().length>0); }
   }
   async fetch(req) {
+    if (!this.catalog) return handle(()=>fileRequest(this.ctx,req));
     const denied = await guard(req,this.library);
     if (denied) return denied;
     const path = new URL(req.url).pathname;
@@ -49,7 +75,11 @@ export class Album extends DurableObject {
     if (upload && this.uploading) return new Response(null, { status: 409 });
     if (upload) this.uploading = true;
     try { return await handle(() => albumRequest(req, this)); }
-    finally { if (upload) { this.uploading = false; this.reserved = 0; } }
+    finally { if (upload) {
+      this.uploading = false;
+      this.reserved = 0;
+      this.reservedFor = this.saving = null;
+    } }
   }
 
   convert(_id, original) { return convert(this.env, original); }
@@ -63,17 +93,24 @@ export class Album extends DurableObject {
   }
   async save({ id, key, sha, bytes, format, original, view, thumb, album }) {
     const auto = await metadata(original);
+    this.reserved=bytes;
+    this.library.checkSpace(this.capacity,true);
+    const sizes=new Map(this.sql.exec('SELECT slot,SUM(bytes) AS total FROM routes GROUP BY slot')
+      .toArray().map(r=>[r.slot,r.total]));
+    const slot=selectStore(sizes,bytes);
+    this.saving=id;
+    await this.schedule(true);
+    this.sql.exec('INSERT INTO routes VALUES (?,?,?)',id,slot,bytes);
+    const files=[original,view,thumb];
+    const response=await this.store(slot).fetch('https://files.internal/'+id,{
+      method:'PUT',headers:{'X-File-Sizes':files.map(f=>f.byteLength).join(',')},body:new Blob(files),
+    });
+    if (!response.ok) return response.status===507?507:503;
     if (original.byteLength > this.library.settings().fileLimit * 1_000_000) return 413;
-    if (this.used() + bytes > this.capacity) return 507;
-    this.ctx.storage.transactionSync(() => {
+    this.library.checkSpace(this.capacity,true);
+    this.atomic(() => {
       this.library.attach(id,album,auto);
       this.sql.exec("INSERT INTO photos VALUES (?,?,?,?,?,?,'visible')", id, key, sha, Date.now(), bytes, format);
-      for (const [kind, data] of [['original', new Uint8Array(original)], ['view', view], ['thumb', thumb]]) {
-        const size = 1_000_000;
-        for (let i = 0; i < data.length; i += size) {
-          this.sql.exec('INSERT INTO files VALUES (?,?,?,?)', id, kind, i / size, data.slice(i, i+size).buffer);
-        }
-      }
     });
     return 201;
   }
@@ -91,10 +128,12 @@ export class Album extends DurableObject {
   status(id) {
     return this.sql.exec('SELECT format,state FROM photos WHERE id=?', id).toArray()[0];
   }
-  read(id, kind) {
-    const parts = this.sql.exec('SELECT data FROM files WHERE photo=? AND kind=? ORDER BY part', id, kind);
-    const buffers = Array.from(parts, row => row.data);
-    return buffers.length ? new Blob(buffers) : null;
+  async read(id, kind) {
+    const route=this.sql.exec('SELECT slot FROM routes WHERE photo=?',id).toArray()[0];
+    if (!route) return readChunks(this.sql,id,kind);
+    const res=await this.store(route.slot).fetch('https://files.internal/'+id+'/'+kind);
+    if (!res.ok) throw new Response(null,{status:503});
+    return res.body;
   }
 }
 

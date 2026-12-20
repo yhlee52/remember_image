@@ -18,6 +18,19 @@ const photosOf = a => db.photos.filter(p=>p.album===a.id && live(p));
 const sort = (a,b)=>sortByDate(a,b,page.order);
 const roleOf = (id,group=project.id)=>db.roles.find(r=>r.project===group && r.member===id);
 const stamp = d => new Date(d).toLocaleString('ko-KR',{dateStyle:'medium',timeStyle:'short'});
+const MB=1_000_000;
+const asMB=n=>(n/MB).toLocaleString('ko-KR',{maximumFractionDigits:2})+' MB';
+const occupied=r=>r.used+r.reserved;
+const room=r=>r.limit===null?'공용 잔여 '+bytes(r.left):'전용 '+bytes(r.limit)+' 중 '+bytes(r.left)+' 남음';
+function spaceWarning(r) {
+  const shared=r.limit===null;
+  const capacity=shared?db.space.pool:r.limit;
+  const used=shared?db.space.sharedUsed:occupied(r);
+  const level=db.prefs.warnings.filter(n=>used*100>=n*capacity).at(-1);
+  if (r.left<=0) return shared?'공용 공간을 모두 사용했습니다.':'프로젝트 배정량을 모두 사용했습니다.';
+  if (level) return (shared?'공용 공간을 ':'프로젝트 배정량을 ')+level+'% 이상 사용했습니다.';
+  return db.warning?'전체 저장 공간을 '+db.warning+'% 이상 사용했습니다.':'';
+}
 const tabs = {albums:['앨범','album'],history:['시간 기록','history'],map:['지도','map'],members:['멤버','users']};
 const nameOf = id => byId(db.members,id)?.name || '멤버';
 const badge = (s,cls='')=>`<span class="badge ${cls}">${esc(s)}</span>`;
@@ -147,12 +160,14 @@ function render() {
   if (album && !q) rows=rows.filter(p=>p.album===album.id);
   const inAlbum=album&&!q;
   const heading=inAlbum?album:project;
-  const prefix=`${db.warning?`<p class="warn">저장 공간을 ${db.warning}% 이상 사용했습니다. 휴지통도 용량에 포함됩니다.</p>`:''}
+  const budget=db.space.rows[project.id], warning=spaceWarning(budget);
+  const prefix=`${!preview&&warning?`<div class="warn line"><span>${warning} 휴지통도 포함됩니다.</span>${action('quotas','용량 배정')}</div>`:''}
     ${preview?`<div class="notice line"><span>${esc(nameOf(previewId))} · ${roles[roleOf(previewId).role]}에게 보이는 범위</span>${action('preview-off','미리보기 닫기')}</div>`:''}
     ${inAlbum?btn('up',project.title,'back','plain crumb'):''}
     <div class="headline"><div class="title-block"><div class="title-row"><h1>${esc(heading.title)}</h1>
       ${!preview?tool(inAlbum?'edit-album':'edit-project','edit',inAlbum?'앨범 편집':'프로젝트 편집',heading.id):''}</div>
-      ${heading.description?`<p>${esc(heading.description)}</p>`:''}</div>
+      ${heading.description?`<p>${esc(heading.description)}</p>`:''}
+      ${!preview&&!inAlbum?`<small>${bytes(occupied(budget))} 사용 · ${room(budget)}</small>`:''}</div>
       <div class="actions">${preview?'':(!inAlbum?btn('new-album','새 앨범','plus'):'')+btn('upload','사진 추가','upload','primary')}</div></div>
     <div class="tabs">${Object.entries(tabs).filter(([k])=>k!=='members'||(!inAlbum&&!preview))
        .map(([key,[t,k]])=>btn('tab',inAlbum&&key==='albums'?'사진':t,k,'plain'+(!q&&page.tab===key?' active':''),key)).join('')}</div>`;
@@ -210,6 +225,7 @@ function peoplePage() {
 
 function adminPage() {
   const p=db.prefs;
+  const space=db.space;
   const archived=[...db.projects,...db.albums].filter(a=>a.archived);
   return `<div class="headline">${title('관리 · 백업','운영자 전용 서비스')}${btn('up','프로젝트로','back')}</div>
     <div class="admin-grid">
@@ -223,6 +239,20 @@ function adminPage() {
     <p>저장 중 ${bytes(db.reserved)} · 휴지통 ${bytes(db.photos.filter(p=>!live(p)).reduce((n,p)=>n+p.bytes,0))}</p>
     <p>경고 기준 ${p.warnings.join(' / ')}% · 한 번에 ${p.maximum}장 · 장당 ${p.fileLimit}MB</p>
     <small>월 예상 비용 · 집계 전</small></section>
+    <section class="box wide">
+      <div class="line"><h2>프로젝트별 저장 공간</h2>${db.projects.length?action('quotas','용량 배정'):action('new-project','새 프로젝트')}</div>
+      <div class="budget-summary">
+        <div>전용 배정<strong>${asMB(space.allocated)}</strong></div>
+        <div>공용 사용<strong>${asMB(space.sharedUsed)}</strong></div>
+        <div>공용 잔여<strong>${asMB(space.pool-space.sharedUsed)}</strong></div>
+      </div>
+      ${db.projects.map(group=>{
+        const r=space.rows[group.id];
+        return `<div class="budget-row"><div><strong>${esc(group.title)}${group.archived?' · 보관 중':''}</strong>
+          <small>${room(r)}</small></div><span>${bytes(occupied(r))} 사용</span></div>`;
+      }).join('')}
+      <small>배정하지 않은 프로젝트는 공용 공간을 함께 씁니다. 보관한 프로젝트와 휴지통도 용량에 포함됩니다.</small>
+    </section>
     <section class="box wide"><h2>백업과 복원</h2>
       <p>최근 백업 파일 생성 · ${p.backup?stamp(p.backup):'기록 없음'}</p>
       <p>휴지통을 제외한 원본·앨범·보정값·멤버 배정을 ZIP에 저장합니다. 암호화되지 않은 파일이므로 안전한 곳에 보관하세요. 외부 자동 백업은 연결되지 않았습니다.</p>
@@ -269,6 +299,47 @@ const field=(t,k,value='',attrs='')=>`<label>${esc(t)}<input name="${k}" value="
 const area=(t,k,value='')=>`<label>${esc(t)}<textarea name="${k}" rows="3" maxlength="1000">${esc(value)}</textarea></label>`;
 const scopeField = value=>`<label>위치 공개 범위<select name="scope">${options(scopes,value)}</select></label>`;
 const revision = item => item?{id:item.id,version:item.version}:{};
+const quotaValue=value=>value===''?null:Number(value)*MB;
+const quotaHint='빈칸은 공용 공간을 사용합니다. 0을 입력하면 빈 프로젝트에 사진 추가를 막습니다.';
+function quotaInput(group,name) {
+  const min=group?Math.ceil(occupied(db.space.rows[group.id])/MB):0;
+  return `<input type="number" inputmode="numeric" min="0" max="${Math.floor(db.prefs.capacity/MB)}" step="1"
+    name="${name}" value="${group?.quota==null?'':group.quota/MB}" placeholder="공용" data-min="${min}">`;
+}
+function editQuotas() {
+  const groups=db.projects;
+  modal('프로젝트별 용량 배정',`<p>전체 ${asMB(db.prefs.capacity)}에서 프로젝트마다 전용 공간을 나눠 주세요.</p>
+    <small>${quotaHint} 보관 중인 프로젝트도 배정량을 유지합니다.</small>
+    ${groups.map(g=>`<label class="budget-row"><span>${esc(g.title)}${g.archived?' · 보관 중':''}
+      <small>${bytes(occupied(db.space.rows[g.id]))} 사용</small></span>
+      <span class="budget-value">${quotaInput(g,g.id)} MB</span></label>`).join('')}
+    <output id="remaining" aria-live="polite"></output>`,async values=>{
+      const changes=groups.map(g=>({...revision(g),quota:quotaValue(values[g.id])}))
+        .filter((c,i)=>c.quota!==(groups[i].quota??null));
+      if(changes.length) await update({action:'quotas',changes});
+    },'배정 저장');
+  const form=$('edit');
+  function refresh() {
+    let left=db.prefs.capacity;
+    let short=false;
+    for(const group of groups) {
+      const input=form.elements.namedItem(group.id);
+      const fixed=quotaValue(input.value);
+      const current=occupied(db.space.rows[group.id]);
+      left-=fixed??current;
+      const insufficient=fixed!==null && fixed<current;
+      input.setCustomValidity(insufficient?'최소 '+input.dataset.min+'MB를 배정하거나 빈칸으로 두세요.':'');
+      short ||= insufficient;
+    }
+    const message=$('remaining');
+    message.textContent=short?'사용 중인 용량보다 적게 배정할 수 없습니다.':
+      left<0?asMB(-left)+' 초과 · 배정량을 줄여 주세요.':'배정 후 공용 잔여 '+asMB(left);
+    message.className=short||left<0?'warn':'notice';
+    form.querySelector('[type="submit"]').disabled=short||left<0;
+  }
+  form.addEventListener('input',refresh);
+  refresh();
+}
 async function update(cmd,after) {
   const result=await send(cmd);
   db=await load();
@@ -281,11 +352,15 @@ function editGroup(isAlbum,item) {
   modal((isAlbum?'앨범':'프로젝트')+(item?' 편집':' 만들기'),
     field(isAlbum?'앨범 이름':'프로젝트 이름','title',item?.title,isAlbum?'placeholder="제목 없는 추억"':'required placeholder="예를 들어 가족 여행"')+
     area('설명','description',item?.description)+
+    (isAlbum?'':`<label>전용 저장 공간 (MB)${quotaInput(item,'quota')}</label>
+      <small>${quotaHint} 현재 공용 잔여 ${asMB(db.space.pool-db.space.sharedUsed)}</small>`)+
     (isAlbum?(candidates.length?`<fieldset><legend>대표 사진</legend><div class="candidate">
       ${candidates.map(p=>`<label>${picture(p)}<input type="radio" name="cover" value="${p.id}" ${item.cover===p.id?'checked':''}></label>`).join('')}
       </div></fieldset>`:''):scopeField(item?.scope||'hidden')+'<small>앞으로 추가하는 사진의 기본값입니다. 내 지도에서는 원본 위치를 따로 볼 수 있습니다.</small>')+
     (item?btn('archive','목록에서 보관','','plain',item.id):''),
-    async values=>{ await update({action:kind,...revision(item),...values,project:project?.id},id=>{
+    async values=>{
+      if(!isAlbum) values.quota=quotaValue(values.quota);
+      await update({action:kind,...revision(item),...values,project:project?.id},id=>{
       if (!item) { page=isAlbum?{...fresh(project.id),album:id}:fresh(id); previewId=''; }
     }); },item?'저장':'만들기');
 }
@@ -304,12 +379,13 @@ function editMember(item) {
 function settings() {
   const p=db.prefs;
   modal('내 정보와 저장 한도',field('운영자 닉네임','nickname',p.nickname,'required')+
-    field('총 용량 (MB, 최대 1,000)','capacity',p.capacity/1e6,'required type="number" min="1" max="1000"')+
+    field('총 용량 (MB, 최대 '+(db.space.maxCapacity/MB).toLocaleString('ko-KR')+')','capacity',p.capacity/MB,
+      'required type="number" min="1" max="'+db.space.maxCapacity/MB+'"')+
     field('한 번에 추가할 수 있는 사진 (장)','maximum',p.maximum,'required type="number" min="1" max="30"')+
     field('한 장의 크기 (MB)','fileLimit',p.fileLimit,'required type="number" min="1" max="20"')+
     '<fieldset><legend>용량 안내 기준 (%)</legend><div class="actions">'+
     p.warnings.map((n,i)=>field((i+1)+'단계','w'+i,n,'required type="number" min="1" max="100"')).join('')+
-    '</div></fieldset><small>한도를 낮춰도 기존 사진은 유지됩니다.</small>',async v=>{
+    '</div></fieldset><small>이미 배정하거나 사용 중인 용량보다 한도를 낮출 수 없습니다.</small>',async v=>{
       if (!(+v.w0<+v.w1&&+v.w1<+v.w2)) throw Error('안내 기준을 작은 값부터 입력하세요.');
       await update({action:'prefs',...revision(p),nickname:v.nickname,capacity:+v.capacity*1e6,
         maximum:+v.maximum,fileLimit:+v.fileLimit,warnings:[+v.w0,+v.w1,+v.w2]});
@@ -493,7 +569,10 @@ function chooseUpload(files) {
   const selected=files.filter(file=>!invalid.includes(file));
   if (!selected.length) return notify('사진을 읽을 수 없거나 장당 '+fileLimit+'MB를 초과합니다.');
   const albums=projectAlbums();
+  const budget=db.space.rows[project.id];
+  if (budget.left<=0) return notify('남은 공간이 없습니다. 관리 · 백업에서 용량을 조정해 주세요.');
   modal('사진 추가',`<div class="notice">${esc(project.title)} · ${selected.length}장 · ${bytes(selected.reduce((n,f)=>n+f.size,0))}</div>
+    <small>${room(budget)} · 원본과 감상용, 썸네일을 합산합니다.</small>
     ${invalid.length?`<p class="warn">크기를 확인해야 하는 ${invalid.length}장은 제외했습니다.</p>`:''}
     <label>저장할 앨범<select name="target">${albums.map(a=>option(a.id,a.title,album?.id)).join('')}<option value="">+ 새 앨범 만들기</option></select></label>
     <div id="new-title">${field('새 앨범 이름','title','','placeholder="제목 없는 추억"')}</div>
@@ -542,6 +621,7 @@ async function act(a,id) {
     case 'preview': previewId=id;return go(fresh(project.id));
     case 'preview-off': previewId='';return go({...fresh(project.id),tab:'members'});
     case 'settings': return settings();
+    case 'quotas': return editQuotas();
     case 'security': {
       const enabled=db.secondFactor;
       const setup=enabled?null:await security('prepare');

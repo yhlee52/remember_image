@@ -90,7 +90,10 @@ export async function albumRequest(req, store) {
 export async function handle(fn) {
   let result;
   try { result = await fn(); }
-  catch (error) { result = error instanceof Response ? error : new Response(null, { status: 503 }); }
+  catch (error) {
+    result = error instanceof Response ? error :
+      new Response(null, { status: /SQLITE_FULL|database or disk is full/i.test(error?.message) ? 507 : 503 });
+  }
   const response = new Response(result.body, result);
   response.headers.set('Cache-Control', 'private, no-store');
   response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');

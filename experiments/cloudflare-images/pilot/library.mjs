@@ -1,7 +1,12 @@
 import { validDate, validPin } from './metadata.mjs';
 import { jsonBody } from './album.mjs';
 
-const defaults = { nickname: '운영자', capacity: 1_000_000_000, maximum: 30, fileLimit: 20, warnings: [70,85,95] };
+const maxCapacity = 4_800_000_000;
+const defaults = { nickname: '운영자', capacity: maxCapacity, maximum: 30, fileLimit: 20, warnings: [70,85,95], spaceVersion:1 };
+const quota = value => value===null ? null : integer(value,0,maxCapacity);
+function noRoom(reason) {
+  throw new Response(null,{status:507,headers:{'X-Photo-Error':reason}});
+}
 const day = 86400000;
 const fields = ['hidden','region','exact'];
 const fail = (code = 400) => { throw new Response(null, { status: code }); };
@@ -31,7 +36,10 @@ export class Library {
       kind TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(kind,id)
     ) WITHOUT ROWID`);
-    if (!this.get('prefs','owner')) this.put('prefs','owner',defaults);
+    const prefs=this.get('prefs','owner');
+    if (!prefs) this.put('prefs','owner',defaults);
+    else if (!prefs.spaceVersion) this.put('prefs','owner',{...prefs, spaceVersion:1,
+      capacity:prefs.capacity===1_000_000_000 ? maxCapacity : prefs.capacity});
   }
   get(kind,id) {
     if (typeof id !== 'string') return;
@@ -57,6 +65,37 @@ export class Library {
     this.sql.exec('DELETE FROM records WHERE kind=? AND id=?',kind,id);
   }
   settings() { return this.require('prefs','owner'); }
+  // Null means the project shares only the remainder after fixed allocations.
+  // Account for archived albums and trash too. Moving between projects changes
+  // the join below, never the physical file or the size of the whole library.
+  space(capacity=this.settings().capacity) {
+    const usage=this.sql.exec(`SELECT json_extract(a.data,'$.project') AS project,SUM(p.bytes) AS total
+      FROM photos p JOIN records d ON d.kind='photo' AND d.id=p.id
+      JOIN records a ON a.kind='album' AND a.id=json_extract(d.data,'$.album')
+      GROUP BY project`).toArray();
+    const amounts=new Map(usage.map(row=>[row.project,row.total]));
+    const rows={};
+    let allocated=0, sharedUsed=0;
+    for (const p of this.all('project')) {
+      const used=amounts.get(p.id)||0;
+      const reserved=this.store.reservedFor===p.id ? this.store.reserved||0 : 0;
+      const limit=p.quota??null;
+      rows[p.id]={used,reserved,limit};
+      if (limit===null) sharedUsed+=used+reserved;
+      else allocated+=limit;
+    }
+    const pool=capacity-allocated;
+    for (const r of Object.values(rows)) {
+      r.left=r.limit===null ? pool-sharedUsed : r.limit-r.used-r.reserved;
+    }
+    return {maxCapacity,allocated,pool,sharedUsed,rows};
+  }
+  checkSpace(capacity,upload=false) {
+    const space=this.space(capacity);
+    if (space.pool<0) noRoom('over-allocated');
+    if (space.sharedUsed>space.pool) noRoom(upload?'shared-full':'shared-in-use');
+    if (Object.values(space.rows).some(r=>r.left<0)) noRoom(upload?'project-full':'project-in-use');
+  }
   activeAlbum(id) {
     const album = this.require('album',id);
     const project = this.require('project',album.project);
@@ -73,7 +112,7 @@ export class Library {
     const byId = new Map(this.all('photo').map(d => [d.id,d]));
     const reserved = this.store.reserved || 0;
     return {
-      prefs, used, reserved, secondFactor: !!this.get('security','factor'),
+      prefs, used, reserved, space:this.space(prefs.capacity), secondFactor: !!this.get('security','factor'),
       projects: this.all('project'), albums: this.all('album'),
       members: this.all('member'), roles: this.all('role'),
       photos: photos.map(p => ({ ...byId.get(p.id), ...p })).filter(p => p.album),
@@ -130,6 +169,7 @@ export class Library {
     }
     this.put('photo',d.id,{ ...d,album,date,pin,scope,place:text(cmd.place,120),
       region:text(cmd.region,80),caption:text(cmd.caption,1000) });
+    if (album!==d.album) this.checkSpace(undefined,true);
   }
   publish(cmd) {
     const a = this.require('album',cmd.id,cmd.version);
@@ -157,13 +197,23 @@ export class Library {
       if (c.confirm !== id) fail();
       return this.purge(id);
     }
+    if (action === 'quotas') {
+      if (!Array.isArray(c.changes) || !c.changes.length) fail();
+      for (const change of c.changes) {
+        if (!change || !Number.isInteger(change.version)) fail();
+        const project=this.require('project',change.id,change.version);
+        this.put('project',project.id,{...project,quota:quota(change.quota)});
+      }
+      return this.checkSpace();
+    }
     if (action === 'prefs') {
       const old = this.require('prefs','owner',version);
       if (!Array.isArray(c.warnings) || c.warnings.length !== 3) fail();
       const warnings = c.warnings.map(n => integer(n,1,100));
       if (!(warnings[0] < warnings[1] && warnings[1] < warnings[2])) fail();
-      this.put('prefs','owner',{ ...old, nickname:text(c.nickname,30,true), warnings,
-        capacity:integer(c.capacity,1_000_000,defaults.capacity),
+      const capacity=integer(c.capacity,1_000_000,maxCapacity);
+      this.checkSpace(capacity);
+      this.put('prefs','owner',{ ...old, nickname:text(c.nickname,30,true), warnings,capacity,
         maximum:integer(c.maximum,1,30), fileLimit:integer(c.fileLimit,1,20) });
       return;
     }
@@ -200,7 +250,10 @@ export class Library {
       const item = id ? this.require(action,id,version) : { created:Date.now(), archived:false };
       item.title = text(c.title,80,action === 'project') || '제목 없는 추억';
       item.description = text(c.description,1000);
-      if (action === 'project') item.scope = oneOf(c.scope,fields);
+      if (action === 'project') {
+        item.scope = oneOf(c.scope,fields);
+        if (c.quota!==undefined) item.quota=quota(c.quota);
+      }
       else {
         item.project ||= this.require('project',c.project).id;
         if (this.require('project',item.project).archived) fail(409);
@@ -213,6 +266,7 @@ export class Library {
       }
       const key = id || crypto.randomUUID();
       this.put(action,key,item);
+      if (action==='project' && c.quota!==undefined) this.checkSpace();
       return key;
     }
     if (action === 'archive') {
@@ -228,6 +282,7 @@ export class Library {
       return Response.json(this.overview());
     }
     const payload = await jsonBody(req,110000);
+    if (payload?.action==='purge') await this.store.schedule(true);
     const id = this.store.atomic(() => this.command(payload));
     return Response.json({id});
   }

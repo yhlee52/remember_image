@@ -39,7 +39,9 @@ export async function restoreBackup(file,db,progress) {
     const groups=ids(projects),folders=ids(albums);
     if (projects.length!==groups.size || albums.length!==folders.size || photos.length!==ids(photos).size ||
         albums.some(a=>!groups.has(a.project)) || photos.some(p=>!folders.has(p.album))) throw Error('사진과 앨범의 연결을 확인할 수 없습니다.');
-    if (photos.reduce((n,p)=>n+p.bytes,db.used)>db.prefs.capacity) throw Error('복원할 저장 공간이 부족합니다.');
+    if (photos.reduce((n,p)=>n+p.bytes,0)>db.space.pool-db.space.sharedUsed) {
+      throw Error('복원용 공용 공간이 부족합니다. 관리 · 백업에서 전용 배정량을 조정하세요.');
+    }
     const read=async p=>{
       const entry=entries.get(p.file);
       if (!entry || entry.compressionMethod!==0 || entry.uncompressedSize>db.prefs.fileLimit*1e6) throw Error('백업 형식이나 파일 크기 한도를 확인하세요.');

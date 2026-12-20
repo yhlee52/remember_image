@@ -8,6 +8,84 @@ import { makePhoto } from '../fixture.mjs';
 import { start } from './local.mjs';
 import { TOTP } from 'otpauth';
 import { jsonBody } from './album.mjs';
+import { selectStore } from './files.mjs';
+
+test('4,800MB 배정은 900MB 이하 저장소로 분산된다',()=>{
+  const totals=new Map();
+  // Use sizes only. No large test files are created.
+  for(let n=0;n<240;n++) {
+    const slot=selectStore(totals,20_000_000);
+    totals.set(slot,(totals.get(slot)||0)+20_000_000);
+  }
+  assert.equal(totals.size,6);
+  assert.equal([...totals.values()].reduce((a,b)=>a+b),4_800_000_000);
+  assert.ok([...totals.values()].every(n=>n<=900_000_000));
+  assert.equal(selectStore(new Map([[1,899_999_999]]),2),2);
+  assert.equal(selectStore(new Map([[1,899_999_999]]),1),1);
+});
+
+test('전용 공간과 공용 잔여분 · 동시 재배정, 사본 합산, 프로젝트 이동과 보관',async()=>{
+  const key=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+  const {mf}=await start(undefined,0,key);
+  const origin='https://album.test';
+  const request=(path,body,headers={})=>mf.dispatchFetch(origin+'/api/'+path,{
+    method:body===undefined?'GET':'POST',body,headers:{origin,authorization:'Bearer '+key,...headers},
+  });
+  const state=async()=> (await request('library')).json();
+  const change=async (cmd,status=200,reason)=>{
+    const r=await request('library',JSON.stringify(cmd),{'Content-Type':'application/json'});
+    assert.equal(r.status,status);
+    if (reason) assert.equal(r.headers.get('X-Photo-Error'),reason);
+    if (r.ok) return (await r.json()).id;
+  };
+  const project=(title,quota)=>change({action:'project',title,description:'',scope:'hidden',quota});
+  const folder=project=>change({action:'album',project,title:'',description:''});
+  const assign=(id,version,quota)=>({id,version,quota});
+  const MB=1_000_000;
+  try {
+    const jpeg=await makePhoto();
+    const upload=album=>request('photos',jpeg,{'X-Album':album,'X-Upload-Id':crypto.randomUUID()});
+    const a=await project('가족',2000*MB), b=await project('여행',1000*MB), c=await project('친구',null);
+    const first=await folder(a),second=await folder(b),third=await folder(c);
+    assert.equal((await state()).space.pool,1800*MB);
+    await change({action:'quotas',changes:[assign(a,1,3900*MB)]},507,'over-allocated');
+    await change({action:'quotas',changes:[assign(a,1,0),assign(b,2,0)]},409);
+    assert.equal((await state()).space.rows[a].limit,2000*MB);
+    // Original fits, adding thumbnails no longer fits.
+    await change({action:'quotas',changes:[assign(a,1,jpeg.length),assign(b,1,1000*MB)]});
+    const blocked=await upload(first);
+    assert.equal(blocked.status,507);
+    assert.equal(blocked.headers.get('X-Photo-Error'),'project-full');
+    assert.equal((await state()).reserved,0);
+    const saved=await upload(second);
+    assert.equal(saved.status,201);
+    const {id}=await saved.json();
+    const before=await state();
+    assert.equal(before.space.rows[b].used,before.used);
+    assert.ok(before.used>jpeg.length);
+    const move={action:'photo',id,version:1,album:first,date:null,pin:'auto',place:'',caption:'',region:'',scope:'hidden'};
+    await change(move,507,'project-full');
+    assert.equal((await state()).photos[0].album,second);
+    await change({action:'quotas',changes:[assign(a,2,3800*MB),assign(b,2,1000*MB)]});
+    assert.equal((await upload(third)).headers.get('X-Photo-Error'),'shared-full');
+    await change(move);
+    assert.equal((await state()).space.rows[a].used,before.used);
+    await change({action:'quotas',changes:[assign(a,3,4000*MB),assign(b,3,800*MB)]});
+    assert.equal((await state()).space.pool,0);
+    assert.equal((await request('photos/'+id+'/trash','')).status,200);
+    await change({action:'quotas',changes:[assign(a,4,0)]},507,'project-in-use');
+    await change({action:'archive',kind:'project',id:a,version:4});
+    assert.equal((await state()).space.rows[a].used,before.used);
+    await change({action:'quotas',changes:[assign(b,4,null)]});
+    assert.equal((await upload(third)).status,201);
+    await change({action:'quotas',changes:[assign(b,5,800*MB)]},507,'shared-in-use');
+    const end=await state();
+    assert.equal(end.space.sharedUsed,end.space.rows[c].used);
+    assert.equal(end.used,end.space.rows[a].used+end.space.sharedUsed);
+    assert.equal(end.space.rows[b].limit,null);
+    assert.equal((await request('files/'+id+'/original')).status,404);
+  } finally {await mf.dispose();}
+});
 
 test('길이 헤더가 없는 프로젝트 요청도 읽는 동안 크기 제한을 적용한다',async()=>{
   const request=()=>new Request('https://album.test/api/library',{
@@ -80,7 +158,7 @@ test('도메인용 앨범 · 인증, JPG 부가 데이터, 분할 저장과 복�
     assert.equal((await call('', null, key, 'different.test')).status, 401);
     const before = await call();
     assert.equal(before.status, 200);
-    assert.equal((await before.json()).capacity, 1_000_000_000);
+    assert.equal((await before.json()).capacity, 4_800_000_000);
     const initial=await (await library()).json();
     for (const list of ['projects','albums','members','photos']) assert.equal(initial[list].length,0);
     const project=await save({action:'project',title:'가족',description:'',scope:'hidden'});
