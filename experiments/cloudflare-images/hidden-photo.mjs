@@ -7,7 +7,13 @@ const sizes = { view: [2048, 1365], thumb: [480, 320], download: [3024, 2016] };
 const canEdit = role => role === 'admin' || role === 'editor';
 const canRead = role => canEdit(role) || role === 'viewer';
 
-export function openPhotos(path, transform) {
+// A numeric baseline stands in for existing files in this local experiment.
+// The two copy estimates are replaced by their actual lengths on completion.
+export function openPhotos(path, transform, {
+  baseline = 0, limit = 8_000_000_000, viewBudget = 500_000, thumbBudget = 10_000,
+} = {}) {
+  if (![baseline, limit, viewBudget, thumbBudget].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      !limit || !viewBudget || !thumbBudget) throw new Error('invalid storage settings');
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA busy_timeout = 3000;
@@ -25,7 +31,44 @@ export function openPhotos(path, transform) {
       CHECK (length(original) <= size AND (state IN ('receiving','trash') OR length(original) = size)),
       CHECK (state <> 'shared' OR (view IS NOT NULL AND thumb IS NOT NULL))
     );
+    CREATE TABLE IF NOT EXISTS storage (
+      id INTEGER PRIMARY KEY CHECK (id=1), baseline INTEGER NOT NULL, capacity INTEGER NOT NULL,
+      viewBudget INTEGER NOT NULL, thumbBudget INTEGER NOT NULL
+    );
+    CREATE VIEW IF NOT EXISTS usage AS
+      SELECT capacity, viewBudget, thumbBudget,
+        baseline + COALESCE(SUM(length(original) + COALESCE(length(view),0) +
+          COALESCE(length(thumb),0)),0) AS used,
+        COALESCE(SUM(CASE WHEN state <> 'trash' THEN
+          size - length(original) + CASE WHEN view IS NULL THEN viewBudget ELSE 0 END +
+          CASE WHEN thumb IS NULL THEN thumbBudget ELSE 0 END ELSE 0 END),0) AS reserved
+      FROM storage LEFT JOIN photos ON 1 GROUP BY storage.id;
+
+    -- Check inside the write, after conflicts have been ignored. A retry
+    -- for an existing request still succeeds when capacity is exhausted.
+    CREATE TRIGGER IF NOT EXISTS reserve_photo AFTER INSERT ON photos
+      WHEN (SELECT used + reserved > capacity FROM usage)
+      BEGIN SELECT RAISE(ABORT, 'storage full'); END;
+    CREATE TRIGGER IF NOT EXISTS settle_copy AFTER UPDATE OF view, thumb ON photos
+      WHEN NEW.state='draft' AND EXISTS (
+        SELECT 1 FROM usage WHERE used + reserved > capacity AND
+          ((OLD.view IS NULL AND length(NEW.view) > viewBudget) OR
+           (OLD.thumb IS NULL AND length(NEW.thumb) > thumbBudget))
+      )
+      BEGIN SELECT RAISE(ABORT, 'storage full'); END;
   `);
+  db.prepare('INSERT OR IGNORE INTO storage VALUES (1, ?, ?, ?, ?)').run(baseline, limit, viewBudget, thumbBudget);
+  const totals = db.prepare('SELECT capacity, used, reserved FROM usage');
+  function usage() {
+    const { capacity, used, reserved } = totals.get();
+    const total = used + reserved;
+    const warning = [95, 85, 70].find(level => total * 100 >= capacity * level) ?? 0;
+    return { capacity, used, reserved, total, available: Math.max(0, capacity - total), warning };
+  }
+  function setLimit(bytes) {
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error('invalid capacity');
+    db.prepare('UPDATE storage SET capacity=? WHERE id=1').run(bytes);
+  }
   const preparing = new Map();
   const membership = db.prepare('SELECT role, revision FROM members WHERE user = ? AND team = ?');
   const status = db.prepare(`SELECT owner, team, state, size, digest, length(original) AS received,
@@ -151,7 +194,7 @@ export function openPhotos(path, transform) {
   }
 
   return {
-    begin, photo, setRole,
+    begin, photo, setRole, usage, setLimit,
     pending: () => db.prepare(`SELECT id FROM photos WHERE state='draft'
       AND (view IS NULL OR thumb IS NULL) ORDER BY id`).all().map(row => row.id),
     close: () => db.close(),

@@ -45,6 +45,8 @@ async function interruptedUpload({ dir, stage, token, upload }) {
     return checkpoint(stage, id);
   }
   assert.equal(stage, 'thumb');
+  assert.equal(store.usage().used, split);
+  assert.equal(store.usage().reserved, jpeg.length - split + 510_000);
   assert.deepEqual(photo.status(owner), { state: 'receiving', received: split, hasView: false, hasThumb: false });
   assert.equal(await photo.read(owner, 'original'), undefined);
   assert(!photo.publish(owner));
@@ -108,10 +110,13 @@ async function verify(dir) {
       assert((await photo.read(owner, 'original')).equals(jpeg));
       const view = await photo.read(owner, 'view');
       await inspectCopy(view, 2048, 1365);
+      assert.equal(store.usage().used, jpeg.length + view.length);
+      assert.equal(store.usage().reserved, 10_000);
       assert.equal(await photo.read('member', 'view'), undefined);
       assert(await photo.prepare());
       assert.deepEqual(calls, ['thumb']);
       assert.deepEqual(store.pending(), []);
+      assert.equal(store.usage().reserved, 0);
       assert((await photo.read(owner, 'view')).equals(view));
       assert.equal(await photo.read('member', 'thumb'), undefined);
       assert(photo.publish(owner));
@@ -168,6 +173,8 @@ async function verify(dir) {
     const last = openPhotos(database(dir), () => assert.fail());
     try {
       assert.deepEqual(last.pending(), []);
+      assert.equal(last.usage().used, 2 * jpeg.length);
+      assert.equal(last.usage().reserved, 0);
       assert.throws(() => last.begin(upload), /request conflict/);
       for (const key of [id, newId]) {
         const deleted = last.photo(key);
