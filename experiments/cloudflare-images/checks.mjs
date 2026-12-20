@@ -122,6 +122,32 @@ export async function inspectCopy(bytes, width, height) {
   return { result, pixels: data };
 }
 
+// Compare simultaneous responses with distinct, independently decoded
+// references. Keep the reference bytes in memory only for this check.
+export async function checkLargeCopies(request) {
+  const samples = ['highPixels', 'atLimit'];
+  const references = new Map();
+  const copies = {};
+  async function check(sample, kind, concurrent = false) {
+    const bytes = await request(sample, kind, concurrent);
+    const size = kind === 'view' ? [2048, 1365] : [3024, 2016];
+    const { result } = await inspectCopy(bytes, ...size);
+    if (concurrent) {
+      assert(bytes.equals(references.get(sample)), 'concurrent download differs from its reference');
+    } else if (kind === 'download') references.set(sample, bytes);
+    copies[sample + '-' + (concurrent ? 'concurrent' : kind)] = result;
+  }
+
+  for (const kind of ['view', 'download']) {
+    for (const sample of samples) await check(sample, kind);
+  }
+  assert(!references.get('highPixels').equals(references.get('atLimit')), 'indistinguishable references');
+  // Wait for both in-flight requests before closing the Worker on failure.
+  const pair = await Promise.allSettled(samples.map(sample => check(sample, 'download', true)));
+  for (const response of pair) if (response.status === 'rejected') throw response.reason;
+  return { copies, distinctReferences: true, concurrentMatched: true };
+}
+
 export async function checkLimit(jpeg, atLimit, request) {
   const pixels = await sharp(jpeg).raw().toBuffer();
   const over = exactSize(jpeg, limit + 1);

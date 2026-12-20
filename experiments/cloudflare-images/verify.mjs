@@ -6,7 +6,7 @@ import { exactSize, makePhoto } from './fixture.mjs';
 import { bundle, checkPorts, origin, withWorker } from './wrangler.mjs';
 import {
   checkGuards, checkInputs, checkLimit, checkOrientation, hash, inspectCopy, inspectFixture, localSamples,
-  checkCorners, inspectFollowup, heicSample,
+  checkCorners, checkLargeCopies, inspectFollowup, heicSample,
 } from './checks.mjs';
 
 const phases = {
@@ -204,6 +204,11 @@ async function verify(mode, remote) {
         report.copies[label] = result;
         if (viewOnly) return;
         if (kind === 'thumb') thumb = bytes;
+      }
+      if (localObject) {
+        start('대용량 감상용·다운로드용 순차 변환과 동시 다운로드용 변환 2건 대조');
+        report.large = await checkLargeCopies((sample, kind, concurrent) =>
+          request(kind, samples[sample], 200, { label: sample + '-' + (concurrent ? 'concurrent' : kind) }));
       }
       if (remote || followup) return;
 
