@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -29,10 +29,12 @@ const schema = `CREATE TABLE IF NOT EXISTS photos (
 )`;
 
 // The address changes on every launch. Nothing is sent to a cloud account.
-export async function start(directory, port = 0) {
-  const token = randomBytes(32).toString('base64url');
+export async function start(directory, port = 0, cloudTestKey = null) {
+  const token = cloudTestKey ?? randomBytes(32).toString('base64url');
+  const mainModule = cloudTestKey ? 'cloud.mjs' : 'worker.mjs';
+  const className = cloudTestKey ? 'Album' : 'Converter';
   const modules = {};
-  for (const file of ['worker.mjs', 'image.mjs']) {
+  for (const file of [mainModule, 'album.mjs', 'image.mjs']) {
     modules[file] = { type: 'esm', contents: await readFile(resolve(root, file), 'utf8') };
   }
   const mf = new Miniflare({
@@ -41,15 +43,22 @@ export async function start(directory, port = 0) {
     workers: [{
       config: {
         name: 'solo', compatibilityDate: '2026-12-16',
-        manifest: { mainModule: 'worker.mjs', modulesRoot: root, modules },
+        manifest: { mainModule, modulesRoot: root, modules },
         env: {
-          PILOT_TOKEN: { type: 'text', value: token }, ASSETS: { type: 'assets' },
-          DB: { type: 'd1', id: 'DB' }, PHOTOS: { type: 'r2', name: 'PHOTOS' },
+          ASSETS: { type: 'assets' },
           IMAGES: { type: 'images', dev: { remote: false } },
-          HEIC: { type: 'fetcher', handler: heicPreview },
-          CONVERTER: { type: 'durable-object', worker: 'solo', exportName: 'Converter' },
+          ...(cloudTestKey ? {
+            OPERATOR_HASH: { type: 'text', value: createHash('sha256').update(token).digest('hex') },
+            ALBUM_HOST: { type: 'text', value: 'album.test' },
+            ALBUM: { type: 'durable-object', worker: 'solo', exportName: className },
+          } : {
+            PILOT_TOKEN: { type: 'text', value: token },
+            DB: { type: 'd1', id: 'DB' }, PHOTOS: { type: 'r2', name: 'PHOTOS' },
+            HEIC: { type: 'fetcher', handler: heicPreview },
+            CONVERTER: { type: 'durable-object', worker: 'solo', exportName: className },
+          }),
         },
-        exports: { Converter: { type: 'durable-object', storage: 'sqlite' } },
+        exports: { [className]: { type: 'durable-object', storage: 'sqlite' } },
         assets: { directory: resolve(root, 'web'), hasUserWorker: true, runWorkerFirst: true },
       },
       dev: { rootPath: root, outboundService: { type: 'fetcher', handler: () => new Response(null, { status: 403 }) } },
@@ -57,6 +66,7 @@ export async function start(directory, port = 0) {
   });
   try {
     const url = await mf.ready;
+    if (cloudTestKey) return { mf, url, token };
     const db = await mf.getD1Database('DB');
     await db.prepare(schema).run();
     // A crash between writes can leave a reservation. Keep complete uploads,

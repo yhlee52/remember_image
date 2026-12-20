@@ -15,6 +15,13 @@ header { border-bottom:1px solid var(--line) }
 .brand { font-family:"Segoe UI",sans-serif; font-weight:700; letter-spacing:-.9px; font-size:23px; gap:10px }
 .local { gap:7px; font-size:13px; color:var(--quiet); margin-right:auto }
 .local:before { content:""; width:7px; height:7px; border-radius:50%; background:#2b9b81 }
+#login { width:min(100%,400px); margin:clamp(32px,8vh,84px) auto; text-align:center }
+#login h1 { justify-content:center; margin:15px 0 3px }
+#login p { color:var(--quiet); font-size:15px }
+#login label { font-size:14px; font-weight:600; margin:28px 0 7px }
+#secret { color:var(--ink); width:100%; border:1px solid #a9c7c1; border-radius:12px; padding:14px; font:inherit }
+#secret:focus-visible { outline:2px solid var(--teal) }
+#login button { margin-top:14px; width:100%; min-height:50px }
 .plain { color:#425c59; font-size:15px; background:none; border:none; padding:0 8px }
 .primary { background:var(--teal); color:white; border:none; padding:0 20px }
 .primary:hover { background:#005551 }
@@ -57,6 +64,9 @@ dialog button:hover { background:#ffffff30 }
 #next { right:0; transform:rotate(180deg) }
 .actions { justify-content:center }
 @media (max-width:700px) {
+  .bar:has(#logout:not([hidden])) .local { display:none }
+  #logout { margin-left:0 }
+  .bar:has(#logout:not([hidden])) .brand { margin-right:auto }
   .bar { height:68px; gap:12px }
   .brand { font-size:19px; gap:7px }
   .brand img { width:29px; height:29px }

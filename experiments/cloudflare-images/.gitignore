@@ -11,4 +11,5 @@ node_modules/
 results/
 .probe-*/
 .pilot-data/
+.pilot-operator/
 dist/

@@ -37,28 +37,63 @@ export function cleanWebP(buffer, edge) {
   return copy;
 }
 
-export class Converter extends DurableObject {
-  async copies(original) {
+// Cameras may append padding, an HDR gain map or a motion clip. Locate the
+// primary image's EOI, skipping length-delimited metadata (including embedded
+// thumbnails), escaped entropy bytes, restart markers and progressive scans.
+function jpegEnd(src) {
+  let pos = 2, scan = false, sawScan = false;
+  while (pos < src.length) {
+    if (scan) pos = src.indexOf(0xff, pos);
+    if (pos < 0 || src[pos] !== 0xff) return 0;
+    while (src[pos] === 0xff) pos++;
+    const marker = src[pos++];
+    if (scan && (marker === 0 || (marker >= 0xd0 && marker <= 0xd7))) continue;
+    if (marker === 0xd9) return sawScan ? pos : 0;
+    if (marker === 0 || marker === 0xd8 || pos + 2 > src.length) return 0;
+    if (marker === 1) continue;
+    const size = src[pos] * 256 + src[pos+1];
+    if (size < 2 || pos + size > src.length) return 0;
+    pos += size;
+    scan = marker === 0xda;
+    sawScan ||= scan;
+  }
+  return 0;
+}
+
+export async function convert(env, original) {
     const src = new Uint8Array(original);
-    const jpeg = src[0] === 255 && src[1] === 216 && src[2] === 255 &&
-      src.at(-2) === 255 && src.at(-1) === 217;
+    const jpeg = src[0] === 255 && src[1] === 216 && src[2] === 255;
     const heic = /^ftyp(heic|heix|mif1)$/.test(String.fromCharCode(...src.subarray(4, 12)));
-    if (!jpeg && !heic) return null;
+    if (!jpeg && !heic) return { error: 'format' };
     let pixels = src;
-    if (heic) {
-      const preview = await this.env.HEIC.fetch('https://decoder.invalid/', { method: 'POST', body: src });
-      if (!preview.ok) return null;
+    if (jpeg) {
+      const end = jpegEnd(src);
+      if (!end) return { error: 'incomplete-jpeg' };
+      pixels = src.subarray(0, end);
+    } else if (env.HEIC) {
+      const preview = await env.HEIC.fetch('https://decoder.invalid/', { method: 'POST', body: src });
+      if (!preview.ok) return { error: 'heic' };
       pixels = new Uint8Array(await preview.arrayBuffer());
     }
     const make = async edge => {
       const stream = new ReadableStream({ start(c) { c.enqueue(pixels); c.close(); } });
-      const result = await this.env.IMAGES.input(stream)
+      const result = await env.IMAGES.input(stream)
         .transform({ width: edge, height: edge, fit: 'scale-down' })
         .output({ format: 'image/webp', quality: 82, anim: false });
       const response = result.response();
       if (!response.ok || response.headers.get('content-type') !== 'image/webp') throw Error('conversion');
       return cleanWebP(await response.arrayBuffer(), edge);
     };
-    return { format: jpeg ? 'jpg' : 'heic', view: await make(2048), thumb: await make(480) };
+    try {
+      return { format: jpeg ? 'jpg' : 'heic', view: await make(2048), thumb: await make(480) };
+    } catch (error) {
+      if (error?.code === 9422) return { error: 'quota' };
+      return { error: heic ? 'heic' : 'conversion' };
+    }
+}
+
+export class Converter extends DurableObject {
+  async copies(original) {
+    return convert(this.env, original);
   }
 }

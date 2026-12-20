@@ -20,11 +20,20 @@
   </svg>
   <header><div class="wrap bar">
     <div class="brand"><img src="/mark.svg" width="34" height="34" alt="">Memory Map</div>
-    <span class="local">이 PC 전용</span>
+    <span class="local" id="mode">비공개 앨범</span>
     <button id="toggle" class="plain" hidden><svg><use href="#bin"/></svg><span>휴지통</span></button>
+    <button id="logout" class="plain" hidden>잠그기</button>
   </div></header>
   <main class="wrap">
     <p role="status" id="status">앨범을 열고 있습니다.</p>
+    <form id="login" hidden>
+      <img src="/landscape.svg" width="210" height="133" alt="">
+      <h1>내 사진 열기</h1>
+      <p>운영자만 볼 수 있는 비공개 앨범입니다.</p>
+      <label for="secret">운영자 접속키</label>
+      <input id="secret" type="password" autocomplete="current-password" required maxlength="64" placeholder="접속키를 붙여 넣으세요">
+      <button class="primary" type="submit">앨범 열기</button>
+    </form>
     <section id="album" hidden>
       <div class="row heading">
         <h1><span id="title">내 사진</span><span id="count"></span></h1>
@@ -37,7 +46,7 @@
           <h2 id="greeting">첫 사진을 담아 보세요</h2>
           <p id="tip">사진을 이곳에 끌어 놓거나 직접 선택하세요.</p>
           <button id="choose" class="primary"><svg><use href="#plus"/></svg>사진 선택</button>
-          <small id="limits">JPEG · HEIC/HEIF 지원 기기 한정 · 한 번에 30장 · 장당 20MB</small>
+          <small id="limits">JPG · JPEG · HEIC/HEIF · 한 번에 30장 · 장당 20MB</small>
         </div>
         <div id="grid"></div>
       </div>
@@ -47,7 +56,7 @@
           <progress id="storage" value="0" max="8000000000"></progress>
           <p id="warning" role="alert" hidden></p>
         </div>
-        <p id="note">이 PC에만 저장됩니다. 원본은 따로 보관하세요.</p>
+        <p id="note">원본은 따로 보관하세요.</p>
       </div>
       <div id="failed" hidden><p id="reason"></p><button id="retry">실패한 사진만 다시 시도</button></div>
     </section>
