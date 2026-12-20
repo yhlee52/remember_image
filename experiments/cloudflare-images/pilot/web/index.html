@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>내 사진 · Memory Map</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/mark.svg">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="bin" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="disk" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4 0v-4"/></symbol>
+  </svg>
+  <header><div class="wrap bar">
+    <div class="brand"><img src="/mark.svg" width="34" height="34" alt="">Memory Map</div>
+    <span class="local">이 PC 전용</span>
+    <button id="toggle" class="plain" hidden><svg><use href="#bin"/></svg><span>휴지통</span></button>
+  </div></header>
+  <main class="wrap">
+    <p role="status" id="status">앨범을 열고 있습니다.</p>
+    <section id="album" hidden>
+      <div class="row heading">
+        <h1><span id="title">내 사진</span><span id="count"></span></h1>
+        <button id="add" class="primary"><svg><use href="#plus"/></svg>사진 추가</button>
+      </div>
+      <input id="pick" type="file" multiple accept=".jpg,.jpeg,.heic,.heif,image/jpeg,image/heic,image/heif" hidden>
+      <div id="drop">
+        <div id="empty">
+          <img src="/landscape.svg" width="272" height="172" alt="">
+          <h2 id="greeting">첫 사진을 담아 보세요</h2>
+          <p id="tip">사진을 이곳에 끌어 놓거나 직접 선택하세요.</p>
+          <button id="choose" class="primary"><svg><use href="#plus"/></svg>사진 선택</button>
+          <small id="limits">JPEG · HEIC/HEIF 지원 기기 한정 · 한 번에 30장 · 장당 20MB</small>
+        </div>
+        <div id="grid"></div>
+      </div>
+      <div class="row foot">
+        <div class="meter">
+          <label for="storage"><svg><use href="#disk"/></svg>저장 공간 <strong id="usage"></strong></label>
+          <progress id="storage" value="0" max="8000000000"></progress>
+          <p id="warning" role="alert" hidden></p>
+        </div>
+        <p id="note">이 PC에만 저장됩니다. 원본은 따로 보관하세요.</p>
+      </div>
+      <div id="failed" hidden><p id="reason"></p><button id="retry">실패한 사진만 다시 시도</button></div>
+    </section>
+  </main>
+  <dialog id="viewer" aria-label="사진 크게 보기">
+    <div class="row">
+      <span id="counter"></span>
+      <button id="exit" aria-label="닫기"><svg><use href="#close"/></svg></button>
+    </div>
+    <div class="stage">
+      <button id="prev" aria-label="이전 사진"><svg><use href="#back"/></svg></button>
+      <img id="large" alt="선택한 사진">
+      <button id="next" aria-label="다음 사진"><svg><use href="#back"/></svg></button>
+    </div>
+    <div class="row actions">
+      <button id="download"><svg><use href="#save"/></svg>원본 저장</button>
+      <button id="trash"><svg><use href="#bin"/></svg>휴지통으로</button>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -7,6 +7,8 @@
     "node": ">=24"
   },
   "scripts": {
+    "pilot": "node pilot/local.mjs",
+    "verify:pilot": "node --test pilot/pilot.test.mjs",
     "typecheck": "tsc --noEmit",
     "verify:local": "npm run typecheck && node verify.mjs local",
     "verify:flow:local": "npm run typecheck && node verify-flow.mjs",
@@ -27,6 +29,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261217.1",
+    "miniflare": "5.20261216.0",
     "sharp": "0.35.5",
     "typescript": "5.9.3",
     "wrangler": "4.176.0"

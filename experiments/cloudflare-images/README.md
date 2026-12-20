@@ -1,5 +1,7 @@
 # Memory Map Phase 7-3 · 사진 한 장의 비공개 변환 검사
 
+**[운영자 혼자 앨범을 사용해 보기](pilot/README.md)** · Windows에서 이 폴더의 `Start-Memory-Map.cmd`를 더블클릭한다. 시범 앨범은 사용자가 직접 고른 사진을 이 PC에만 보관한다. 아래 L·R·E 검사는 시범 앨범과 별도로 실행한다.
+
 이 폴더 안에서 합성 JPEG를 만들어 검사한다. 후속 HEIC 검사에서만 합성 JPEG로 HEIC 한 장을 만든다. 개인 사진, 파일 경로, 외부 URL은 입력받지 않는다. 기존 데스크톱 앱의 설치나 실행은 필요 없다.
 
 6차 시험 이후의 [로컬 사진 처리 검사](PHOTO_FLOW.md)는 브랜치 `codex/private-photo-flow`에서 실행한다. `npm.cmd run verify:flow:local`은 공유와 권한, `npm.cmd run verify:restart:local`은 중단과 복구, `npm.cmd run verify:space:local`은 여러 장 전송과 저장 공간을 확인한다. 합성 사진만 사용한다.

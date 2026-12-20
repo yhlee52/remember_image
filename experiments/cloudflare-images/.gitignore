@@ -10,4 +10,5 @@ node_modules/
 *.heif
 results/
 .probe-*/
+.pilot-data/
 dist/
