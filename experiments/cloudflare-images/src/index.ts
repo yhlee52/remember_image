@@ -23,6 +23,36 @@ function reply(status: number, calls = 0, image?: ArrayBuffer, reason?: string) 
   return new Response(image ?? null, { status, headers });
 }
 
+// Never forward a provider's message or body. workerd also wraps upstream
+// HTTP failures in a generic Images error (9523), so keep the status separate.
+function transformFailure(stage: string, error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  const code = (error as ImagesError | undefined)?.code;
+  const status = message.match(/^Unexpected error response ([45]\d\d):/)?.[1];
+  const calls = stage === 'input' || stage === 'transform' ? 0 : 1;
+  const response = reply(code === 9412 ? 422 : 502, calls, undefined, code === 9422 ? 'quota' : 'transform');
+  const headers = response.headers;
+  headers.set('X-Probe-Stage', stage);
+  if (typeof code === 'number' && Number.isInteger(code) && code >= 9000 && code < 10000) {
+    headers.set('X-Probe-Images-Code', String(code));
+  }
+  if (status) headers.set('X-Probe-Upstream', status);
+  const categories: [RegExp, string][] = [
+    [/not enabled|not activated|subscription|not entitled/i, 'activation'],
+    [/access denied|unauthorized|forbidden|authentication|permission/i, 'access'],
+    [/exceeded.*limit|too large|too big/i, 'limit'],
+    [/invalid (?:image|input)|unsupported format|decode/i, 'image'],
+    [/quality|output format|invalid (?:parameter|option|transform)/i, 'options'],
+    [/timed? out|timeout/i, 'timeout'],
+    [/network|disconnected|connection|fetch failed|socket/i, 'network'],
+    [/stream|content-length|body (?:used|consumed)/i, 'stream'],
+    [/binding .*not found|is not a function/i, 'binding'],
+  ];
+  const category = categories.find(([pattern]) => pattern.test(message))?.[1];
+  headers.set('X-Probe-Category', category ?? (error instanceof TypeError ? 'type' : 'unknown'));
+  return response;
+}
+
 async function readJpeg(request: Request) {
   const length = request.headers.get('Content-Length');
   if (length !== null && !/^\d+$/.test(length)) return reply(400);
@@ -107,20 +137,25 @@ export default {
     }
 
     const { edge, quality } = target;
+    let stage = 'input';
     try {
-      const result = await env.IMAGES.input(new Response(bytes).body!)
-        .transform({ width: edge, height: edge, fit: 'scale-down' })
-        .output({ format: 'image/webp', quality });
+      const input = env.IMAGES.input(new Response(bytes).body!);
+      stage = 'transform';
+      const resized = input.transform({ width: edge, height: edge, fit: 'scale-down' });
+      stage = 'output';
+      const result = await resized.output({ format: 'image/webp', quality });
+      stage = 'response';
       const response = result.response();
       if (response.status !== 200 || response.headers.get('Content-Type') !== 'image/webp') {
         return reply(502, 1, undefined, 'format');
       }
+      stage = 'read';
       const image = await response.arrayBuffer();
+      stage = 'validate';
       if (!safeWebP(image, source.width, source.height, edge)) return reply(502, 1, undefined, 'unsafe-webp');
       return reply(200, 1, image);
     } catch (error) {
-      const code = (error as ImagesError)?.code;
-      return reply(code === 9412 ? 422 : 502, 1, undefined, code === 9422 ? 'quota' : 'transform');
+      return transformFailure(stage, error);
     }
   },
 };

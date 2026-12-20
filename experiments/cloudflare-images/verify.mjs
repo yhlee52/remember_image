@@ -8,20 +8,22 @@ import {
   checkGuards, checkInputs, checkLimit, checkOrientation, hash, inspectCopy, inspectFixture, localSamples,
 } from './checks.mjs';
 
-async function confirmImages(checkOnly) {
+async function confirmImages(mode) {
   console.log('Wrangler가 Cloudflare 원격 연결을 시작합니다. 계정에 workers.dev 하위 도메인이');
   console.log('없으면 Wrangler가 자동 등록을 시도할 수 있습니다. 공개 배포는 하지 않습니다.');
-  if (checkOnly) {
+  if (mode === 'connect') {
     console.log('R 연결 진단만 실행합니다. 사진 생성·전송 및 변환 요청은 0회입니다.');
   } else {
     console.log('가상 GPS와 촬영일이 있는 동일한 합성 JPEG 한 장을 Cloudflare Images로');
-    console.log('감상용·썸네일·다운로드용 각 1회, 최대 3회 전송합니다.');
+    console.log(mode === 'view' ? '감상용 진단에만 최대 1회 전송합니다.' :
+      '감상용·썸네일·다운로드용 각 1회, 최대 3회 전송합니다.');
     console.log('무료 제공량이 차감되거나 계정 요금이 발생할 수 있습니다. 자동 재시도는 없습니다.');
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) return false;
   const input = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    if (checkOnly) return await input.question('원격 연결 진단에 동의하면 CONNECT 입력 > ') === 'CONNECT';
+    if (mode === 'connect') return await input.question('원격 연결 진단에 동의하면 CONNECT 입력 > ') === 'CONNECT';
+    if (mode === 'view') return await input.question('감상용 한 건 전송에 동의하면 VIEW 입력 > ') === 'VIEW';
     return await input.question('계정과 무료 잔여량을 확인하고 전송에 동의하면 IMAGES 입력 > ') === 'IMAGES';
   } finally {
     input.close();
@@ -31,9 +33,11 @@ async function confirmImages(checkOnly) {
 async function verify(mode) {
   const remote = mode !== 'local';
   const checkOnly = mode === 'connect';
+  const viewOnly = mode === 'view';
   const token = randomBytes(32).toString('hex');
   const report = {
-    phase: checkOnly ? 'R 연결 진단' : remote ? 'R' : 'L', time: new Date().toISOString(), node: process.version,
+    phase: { local: 'L', connect: 'R 연결 진단', view: 'R 감상용 진단', images: 'R' }[mode],
+    time: new Date().toISOString(), node: process.version,
     binding: '미확인', attempts: 0, reportedTransforms: 0, copies: {},
     billing: remote ? '미확인 · 대시보드 집계 후 확인' : '해당 없음',
   };
@@ -46,7 +50,7 @@ async function verify(mode) {
     const headers = { 'Content-Type': type };
     if (auth) headers.Authorization = 'Bearer ' + auth;
     if (status === 200) {
-      if (remote) assert(report.attempts < 3);
+      if (remote) assert(report.attempts < (viewOnly ? 1 : 3));
       report.attempts++;
     }
     const res = await fetch(origin + '/probe/' + kind, {
@@ -58,6 +62,15 @@ async function verify(mode) {
       report.unexpectedStatus = res.status;
       const block = res.headers.get('x-probe-block');
       if (['format', 'unsafe-webp', 'quota', 'transform'].includes(block)) report.block = block;
+      const stage = res.headers.get('x-probe-stage');
+      const category = res.headers.get('x-probe-category');
+      const code = res.headers.get('x-probe-images-code');
+      const upstream = res.headers.get('x-probe-upstream');
+      if (['input', 'transform', 'output', 'response', 'read', 'validate'].includes(stage)) report.stage = stage;
+      if (['activation', 'access', 'limit', 'image', 'options', 'timeout', 'network',
+        'stream', 'binding', 'type', 'unknown'].includes(category)) report.category = category;
+      if (/^9\d{3}$/.test(code)) report.imagesCode = Number(code);
+      if (/^[45]\d{2}$/.test(upstream)) report.upstreamStatus = Number(upstream);
     }
     assert.equal(res.status, status);
     assert.equal(calls, status === 200 ? '1' : '0');
@@ -99,6 +112,7 @@ async function verify(mode) {
         start('03 · ' + kind);
         const bytes = await request(kind, jpeg);
         report.copies[kind] = (await inspectCopy(bytes, w, h)).result;
+        if (viewOnly) return;
         if (kind === 'thumb') thumb = bytes;
       }
       if (remote) return;
@@ -138,10 +152,10 @@ async function verify(mode) {
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !['local', 'images', 'connect'].includes(mode)) {
+  if (process.argv.length !== 3 || !['local', 'images', 'connect', 'view'].includes(mode)) {
     throw new Error('unsupported arguments');
   }
-  if (mode !== 'local' && !await confirmImages(mode === 'connect')) {
+  if (mode !== 'local' && !await confirmImages(mode)) {
     console.log('R 미실행 · 전송 없음');
     process.exitCode = 1;
     return;

@@ -109,6 +109,7 @@ export async function checkGuards(jpeg, webp, token) {
     const response = await worker.fetch(request, bindings);
     assert.equal(response.status, status);
     assert.equal(await response.text(), '');
+    return response.headers;
   }
 
   for (const value of [undefined, '', ' ', 'different']) {
@@ -152,12 +153,32 @@ export async function checkGuards(jpeg, webp, token) {
       },
     };
     const req = new Request('http://127.0.0.1/probe/' + kind, { method: 'POST', headers, body: jpeg });
-    await denied(req, 502, { ...env, IMAGES });
+    const rejected = await denied(req, 502, { ...env, IMAGES });
+    assert.equal(rejected.get('x-probe-stage'), 'output');
     assert.deepEqual(observed, {
       resize: { width: edge, height: edge, fit: 'scale-down' },
       encoding: { format: 'image/webp', quality },
     });
   }
+
+  // Provider text can contain sensitive values. Only diagnostic labels and
+  // the numeric Images / upstream HTTP codes may cross the response boundary.
+  const failure = Object.assign(new Error('Unexpected error response 403: forbidden ' + token), { code: 9523 });
+  const diagnostic = async binding => denied(
+    new Request(url, { method: 'POST', headers, body: jpeg }), 502, { ...env, IMAGES: binding });
+  const beforeOutput = await diagnostic({ input() { throw new Error('binding not found'); } });
+  assert.equal(beforeOutput.get('x-probe-stage'), 'input');
+  assert.equal(beforeOutput.get('x-probe-transforms'), '0');
+  const blocked = await diagnostic({
+    input() { return this; },
+    transform() { return this; },
+    output() { throw failure; },
+  });
+  assert.equal(blocked.get('x-probe-transforms'), '1');
+  assert.equal(blocked.get('x-probe-images-code'), '9523');
+  assert.equal(blocked.get('x-probe-upstream'), '403');
+  assert.equal(blocked.get('x-probe-category'), 'access');
+  assert(!JSON.stringify([...blocked]).includes(token));
 
   const bad = [jpeg, webp.subarray(0, -1)];
   for (const name of ['EXIF', 'XMP ', 'IPTC', 'C2PA', 'JUNK']) {

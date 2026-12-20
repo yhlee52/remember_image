@@ -78,19 +78,19 @@ macOS / Linux에서는 같은 순서로 `npx wrangler login`, `npx wrangler whoa
 - 검사기는 sharp로 별도 디코딩하고 해상도, EXIF·XMP·IPTC, 추가 청크와 표식을 대조한다. R에서는 사본을 재인코딩하지 않는다. L의 모의 검사로 바인딩에 전달한 품질값을 확인한다. 실제 인코더의 결과와 요금, 서버 CPU는 L에서 판단할 수 없다.
 - L의 변환 6회는 기본 3종과 20MB, 작은 사진, 회전 사진 각 1회다. APP15 패딩 전후 픽셀 일치는 전송량 경계만 검증한다. 회전은 EXIF 방향 6인 사진의 네 모서리를 시계 방향 90도 기준과 대조한다.
 
-### 2026-12-20 로컬 기록
+### 2026-12-20 검사 기록
 
 기준은 `origin/codex/memory-map-planning`의 `e5222a6`이다. Windows x64 빌드 19045, Node.js 24.16.0, npm 11.13.0, Wrangler 4.176.0, sharp 0.35.5, exifr 7.1.3, TypeScript 5.9.3에서 확인했다. 예비 시험의 sharp 0.34.5에 npm 보안 경고가 있어 [수정 버전](https://github.com/advisories/GHSA-wq5f-xc86-pv6w)으로 고정했다.
 
 | ID | 환경 및 판정 | 확인한 근거 |
 | --- | --- | --- |
 | 01 | L 통과 | 잠금 파일 재설치, 타입·번들 검사, 반복 실행, 종료 후 포트 반환 |
-| 02 | L 통과 · R 미실행 | 인증 누락·오류 각각 401, 변환 0회 |
-| 03 | L 통과 · R 미실행 | 원본 조건 일치, WebP 3종 디코딩·해상도·메타데이터 검사 통과. 표 순서로 426,498 / 6,252 / 1,504,094바이트 |
+| 02 | L·R 통과 | 인증 누락·오류 각각 401, 변환 0회 |
+| 03 | L 통과 · R 실패 | 원본 조건 일치. L의 WebP 3종 디코딩·해상도·메타데이터 검사 통과. 표 순서로 426,498 / 6,252 / 1,504,094바이트. R은 감상용 처리 중 실패해 사본 0개 |
 | 04 | L 통과 | 20,000,000바이트 200, 20,000,001바이트는 길이 유무와 관계없이 413 |
 | 05 | L 통과 | 위장·손상·연결된 JPEG 거부, 모의 변환 오류 3건 및 위험 출력 9건 차단 |
 | 06 | L 통과 | 작은 사진 240 × 160 유지, 회전 후 320 × 480과 네 모서리 일치 |
-| 07 | R 시작 실패 · 변환 미실행 | 첫 시도에서 기동 확인 전 종료. 변환 요청 0회, 바인딩·원인·요금 미확인 |
+| 07 | R 연결 통과 · 변환 실패 | 첫 기동 실패 후 연결 진단 통과. `env.IMAGES Images remote` 확인. 감상용 시도 1회에 Worker가 502 및 `transform` 반환. 썸네일·다운로드 미실행. 원격 처리 건수와 요금 미확인 |
 | 08 | R 후속 미실행 | 첫 R 통과와 별도 표본 준비 대기 |
 | 09 | E 미실행 | 배포 승인 전. CPU·외부 접근 차단 미확인 |
 
@@ -103,6 +103,18 @@ macOS / Linux에서는 같은 순서로 `npx wrangler login`, `npx wrangler whoa
 사진 전송을 재시도하기 전에 같은 폴더에서 `npm.cmd run check:images`를 실행한다. macOS / Linux에서는 `npm run check:images`를 쓴다. 위 원격 연결 동작에 동의할 때만 `CONNECT`를 입력한다. 검사기는 합성 사진 생성과 HTTP 변환 요청을 건너뛰고 Wrangler의 기동 신호와 IMAGES 연결 모드만 확인한 뒤 종료한다. 진단이 통과해도 실제 변환 성공 여부는 미확인이다.
 
 `results/connect-숫자.json`의 `status`, `binding`과 실패 시 표시되는 `reason`, `wranglerExit`, `cloudflareCode`를 확인한다. 숫자 오류 코드가 없는 경우도 있다. 계정 정보가 섞일 수 있는 Wrangler 출력 원문은 저장하지 않는다. 같은 오류가 계속되면 재시도를 멈추고 진단 결과를 확인한다.
+
+### R에서 감상용 변환이 실패한 경우
+
+기존 `502 / transform`은 Worker가 예외를 처리하면서 반환한 값이다. 최초 기록에는 예외 위치와 Images 오류 번호가 없어 원인을 구분할 수 없다. `matchesReference`는 Linux 기준과의 바이트 비교이며 이 값으로 변환을 중단하지 않는다.
+
+추가 전송을 원하면 계정과 남은 무료 제공량을 확인한 뒤 PowerShell에서 `npm.cmd run check:view`를 실행한다. macOS / Linux에서는 `npm run check:view`를 쓴다. **`VIEW`를 입력하면 동일한 합성 JPEG로 감상용 변환을 최대 한 번 더 요청한다.** 사용량이 반영될 수 있다. 성공해도 썸네일·다운로드로 넘어가지 않으며 자동 재시도하지 않는다.
+
+`results/view-숫자.json`에서 다음 항목을 확인한다. 오류 원문, 계정 정보, 사진 데이터는 저장하지 않는다.
+
+- `stage`는 입력 준비(`input`), 옵션 설정(`transform`), 변환 요청(`output`), 응답 생성(`response`), 본문 읽기(`read`), 안전성 검사(`validate`) 중 예외가 난 위치다.
+- `imagesCode`는 [Images 오류 번호](https://developers.cloudflare.com/images/reference/troubleshooting/)다. 바인딩에서 별도 번호 없이 HTTP 오류가 나면 [런타임이 9523으로 표시](https://github.com/cloudflare/workerd/blob/main/src/cloudflare/internal/images-api.ts)할 수 있다. 확인 가능한 HTTP 상태는 `upstreamStatus`에 따로 기록한다. `category`는 오류 문구에 근거한 참고용 분류다.
+- `reportedTransforms`는 Worker가 보고한 `.output()` 시도 횟수다. Cloudflare에서 실제로 처리하거나 요금을 부과한 건수는 대시보드 집계 후 확인한다.
 
 ### 공통 점검
 
