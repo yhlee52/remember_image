@@ -60,8 +60,23 @@ async function readSource(request: Request, heic: boolean) {
   if (request.headers.get('Content-Type') !== (heic ? 'image/heic' : 'image/jpeg')) return reply(415);
   if (!request.body) return reply(400);
 
-  const reader = request.body.getReader();
   const maximum = length === null ? limit : Number(length);
+  // Workers can fill a bounded buffer directly from the request. Asking
+  // for one extra byte distinguishes EOF from an understated Content-Length.
+  if (length !== null && 'readAtLeast' in ReadableStreamBYOBReader.prototype) {
+    const reader = request.body.getReader({ mode: 'byob' });
+    const capacity = maximum + 1;
+    const { value, done } = await reader.readAtLeast(capacity, new Uint8Array(capacity));
+    if (done) return reply(400);
+    if (value.length > maximum) {
+      await reader.cancel().catch(() => {});
+      return reply(value.length > limit ? 413 : 400);
+    }
+    return value.length === maximum ? value : reply(400);
+  }
+
+  // Unknown lengths and runtimes without the Workers extension (Node).
+  const reader = request.body.getReader();
   let buffer: Uint8Array | undefined;
   let size = 0;
   for (;;) {
