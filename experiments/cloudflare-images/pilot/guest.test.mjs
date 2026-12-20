@@ -4,6 +4,7 @@ import {makePhoto} from '../fixture.mjs';
 import {start} from './local.mjs';
 import {guestAuth} from './guests.mjs';
 import {createHash} from 'node:crypto';
+import sharp from 'sharp';
 
 const origin='https://album.test';
 const credentials={email:'invitee@example.test',password:'only-for-local-test-123'};
@@ -24,7 +25,11 @@ async function withSite(run) {
   const group=(title)=>change({action:'project',title,description:'',scope:'hidden'});
   const folder=(project,session,status)=>change({action:'album',title:'Album',project,description:''},session,status);
   const upload=async(album,session,status=201)=>{
-    const res=await call('photos',await makePhoto(),session,{'x-album':album,'x-upload-id':crypto.randomUUID()});
+    // Access is checked before the body is read. A large body still in flight
+    // can cause a local socket reset to hide the expected 403/404 response.
+    const jpeg=status===201 ? await makePhoto() :
+      await sharp({create:{width:48,height:32,channels:3,background:'#15796b'}}).jpeg().toBuffer();
+    const res=await call('photos',jpeg,session,{'x-album':album,'x-upload-id':crypto.randomUUID()});
     assert.equal(res.status,status);
     return res.ok?(await res.json()).id:undefined;
   };
