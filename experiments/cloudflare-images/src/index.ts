@@ -97,8 +97,8 @@ async function inspectSource(bytes: Uint8Array, hashes: string) {
   if (tags.Orientation === 6) return { width: height, height: width };
 }
 
-// For diagnostics only. An EXIF chunk always blocks the copy, even if parsing
-// fails or none of the known synthetic values match.
+// The binding's EXIF-bearing output is always blocked. The separate copy
+// experiment accepts only the synthetic copyright and basic image geometry.
 async function inspectExif(payload: Uint8Array, signals: Set<string>) {
   try {
     if (payload.length > 65536) throw new Error();
@@ -110,27 +110,46 @@ async function inspectExif(payload: Uint8Array, signals: Set<string>) {
     if (!tags || !Object.keys(tags).length) throw new Error();
     signals.add('exif-read');
     if (tags.latitude === 1.5 && tags.longitude === 2.25) signals.add('gps-match');
+    return tags.Copyright === 'TEST-ONLY-71' && (tags.Orientation ?? 1) === 1 &&
+      Object.keys(tags).every(key => ['Copyright', 'Orientation', 'XResolution', 'YResolution',
+        'ResolutionUnit', 'ExifImageWidth', 'ExifImageHeight'].includes(key));
   } catch {
     signals.add('exif-unreadable');
+    return false;
   }
+}
+
+// Reuse the encoded VP8 chunk verbatim. Only the RIFF size changes in the
+// 12-byte file header. Never copy the extended header or any EXIF bytes.
+function copyFrame(buffer: ArrayBuffer, start: number, end: number) {
+  const copy = new Uint8Array(12 + end - start);
+  copy.set(new Uint8Array(buffer, 0, 12));
+  copy.set(new Uint8Array(buffer, start, end - start), 12);
+  new DataView(copy.buffer).setUint32(4, copy.length - 8, true);
+  return copy.buffer;
 }
 
 // Only one opaque VP8 key frame can pass. Describe other layouts without
 // returning the body, arbitrary FourCCs, or any original metadata values.
-async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edge: number) {
+async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edge: number,
+    makeCopy = false): Promise<Response> {
   const data = new DataView(buffer);
   const chunks: string[] = [];
   const signals = new Set<string>();
   let dimensions = '';
-  function reject(issue: string) {
-    const response = reply(502, 1, undefined, 'unsafe-webp');
-    response.headers.set('X-Probe-Stage', 'validate');
+  let canvas = '', vp8Start = 0, vp8End = 0, knownExif = false;
+  function describe(response: Response, issue: string) {
     response.headers.set('X-Probe-WebP-Issue', issue);
     response.headers.set('X-Probe-WebP-Bytes', String(buffer.byteLength));
     response.headers.set('X-Probe-WebP-Chunks', chunks.join(','));
     response.headers.set('X-Probe-WebP-Signals', [...signals].join(','));
     if (dimensions) response.headers.set('X-Probe-WebP-Frame', dimensions);
     return response;
+  }
+  function reject(issue: string) {
+    const response = reply(502, 1, undefined, 'unsafe-webp');
+    response.headers.set('X-Probe-Stage', 'validate');
+    return describe(response, issue);
   }
   if (buffer.byteLength < 12 || data.getUint32(0) !== 0x52494646 ||
       data.getUint32(8) !== 0x57454250) return reject('signature');
@@ -148,9 +167,16 @@ async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edg
     pos = start + size + size % 2;
     if (pos > buffer.byteLength) return reject('chunk-size');
     if (size % 2 && data.getUint8(pos - 1) !== 0) return reject('padding');
-    if (name === 'EXIF') await inspectExif(new Uint8Array(buffer, start, size), signals);
+    if (name === 'EXIF') knownExif = await inspectExif(new Uint8Array(buffer, start, size), signals);
+    // Only the EXIF feature bit may be set. The two 24-bit lengths are stored minus one.
+    if (name === 'VP8X' && size === 10 && data.getUint32(start, true) === 8) {
+      const length = (offset: number) => 1 + data.getUint16(offset, true) + 65536 * data.getUint8(offset + 2);
+      canvas = length(start + 4) + 'x' + length(start + 7);
+    }
     if (name === 'VP8 ' && size >= 10 && data.getUint8(start + 3) === 0x9d &&
         data.getUint16(start + 4) === 0x012a) {
+      vp8Start = start - 8;
+      vp8End = pos;
       dimensions = data.getUint16(start + 6, true) + 'x' + data.getUint16(start + 8, true);
     }
   }
@@ -158,7 +184,17 @@ async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edg
   if (/SYNTHETIC-71/i.test(text)) signals.add('artist');
   if (/TEST-ONLY-71/i.test(text)) signals.add('copyright');
   if (/2024:03:09 14:07:05/.test(text)) signals.add('date');
-  if (/Exif\x00\x00|<x:xmpmeta|Photoshop 3\.0|c2pa/i.test(text)) signals.add('metadata-signature');
+  const otherMetadata = /<x:xmpmeta|http:\/\/ns\.adobe\.com\/xap\/|Photoshop 3\.0|c2pa/i.test(text);
+  if (otherMetadata || /Exif\x00\x00/i.test(text)) signals.add('metadata-signature');
+  if (makeCopy && chunks.join(',') === 'VP8X,VP8,EXIF' && dimensions && canvas === dimensions &&
+      knownExif && !otherMetadata && signals.has('copyright') && !signals.has('artist') && !signals.has('date')) {
+    // The new file must pass the original strict path. No retry or second transform.
+    const checked = await checkWebP(copyFrame(buffer, vp8Start, vp8End), width, height, edge);
+    if (checked.ok) {
+      checked.headers.set('X-Probe-Copy', 'vp8');
+      return describe(checked, 'metadata');
+    }
+  }
   if (chunks.some(name => ['EXIF', 'XMP', 'IPTC', 'C2PA', 'JUMB'].includes(name))) return reject('metadata');
   if (chunks.length !== 1 || chunks[0] !== 'VP8') return reject('layout');
   if (signals.size) return reject('marker');
@@ -170,7 +206,9 @@ async function checkWebP(buffer: ArrayBuffer, width: number, height: number, edg
   const fits = (actual: number, input: number) =>
     actual > 0 && actual <= Math.min(edge, input) && Math.abs(actual - input * scale) < 1;
   if (!fits(data.getUint16(26, true), width) || !fits(data.getUint16(28, true), height)) return reject('dimensions');
-  return reply(200, 1, buffer);
+  const response = reply(200, 1, buffer);
+  if (makeCopy) response.headers.set('X-Probe-Copy', 'direct');
+  return response;
 }
 
 export default {
@@ -207,7 +245,7 @@ export default {
       stage = 'read';
       const image = await response.arrayBuffer();
       stage = 'validate';
-      return await checkWebP(image, source.width, source.height, edge);
+      return await checkWebP(image, source.width, source.height, edge, request.headers.get('X-Probe-Copy') === 'vp8');
     } catch (error) {
       return transformFailure(stage, error);
     }

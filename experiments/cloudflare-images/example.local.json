@@ -46,6 +46,8 @@
   },
   "guards": {
     "rejectedOutputs": 17,
+    "copyFrameUnchanged": true,
+    "rejectedCopies": 22,
     "failedTransformsBlocked": 3,
     "optionsMatched": true,
     "authAndLimitCalls": 0,

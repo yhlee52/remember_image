@@ -223,7 +223,53 @@ export async function checkGuards(jpeg, webp, token) {
     }
   }
   assert.equal(calls, bad.length);
-  return { rejectedOutputs: calls, failedTransformsBlocked: 3, optionsMatched: true,
+
+  // The opt-in experiment must preserve the exact compressed frame and block
+  // unexpected metadata, even when a valid frame could be extracted.
+  const copyRequest = bytes => {
+    output = () => ({ response: () => new Response(bytes, { headers: { 'Content-Type': 'image/webp' } }) });
+    return new Request(url, { method: 'POST', headers: { ...headers, 'X-Probe-Copy': 'vp8' }, body: jpeg });
+  };
+  const direct = await worker.fetch(copyRequest(webp), env);
+  assert.equal(direct.headers.get('x-probe-copy'), 'direct');
+  assert(webp.equals(Buffer.from(await direct.arrayBuffer())));
+
+  const frameSize = copyright.readUInt32LE(34);
+  const end = 38 + frameSize + frameSize % 2;
+  assert.equal(copyright.toString('latin1', end, end + 4), 'EXIF');
+  // Test EXIF both with the JPEG prefix used by sharp and with bare TIFF.
+  const bare = Buffer.concat([copyright.subarray(0, end + 8), copyright.subarray(end + 14)]);
+  bare.writeUInt32LE(bare.length - 8, 4);
+  bare.writeUInt32LE(copyright.readUInt32LE(end + 4) - 6, end + 4);
+  for (const source of [copyright, bare]) {
+    const res = await worker.fetch(copyRequest(source), env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'private, no-store');
+    assert.equal(res.headers.get('x-probe-transforms'), '1');
+    assert.equal(res.headers.get('x-probe-copy'), 'vp8');
+    assert.equal(res.headers.get('x-probe-webp-issue'), 'metadata');
+    assert.equal(res.headers.get('x-probe-webp-bytes'), String(source.length));
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert(bytes.subarray(12).equals(source.subarray(30, end)));
+    const { pixels } = await inspectCopy(bytes, 480, 320);
+    assert(pixels.equals(await sharp(source).raw().toBuffer()));
+  }
+  const extra = Buffer.concat([bare, Buffer.from('XMP \0\0\0\0')]);
+  extra.writeUInt32LE(extra.length - 8, 4);
+  const malformed = [extra];
+  for (const offset of [20, 24, 38, end + 8]) {
+    const damaged = Buffer.from(bare);
+    damaged[offset] ^= 1;
+    malformed.push(damaged);
+  }
+  const leakedMarker = Buffer.from(bare);
+  leakedMarker.write('TEST-ONLY-71', 52);
+  malformed.push(leakedMarker);
+  const blockedCopies = [...bad.map(([bytes]) => bytes).filter(bytes => bytes !== copyright), ...malformed];
+  for (const bytes of blockedCopies) await denied(copyRequest(bytes), 502);
+  assert.equal(calls, bad.length + 3 + blockedCopies.length);
+  return { rejectedOutputs: bad.length, copyFrameUnchanged: true, rejectedCopies: blockedCopies.length,
+    failedTransformsBlocked: 3, optionsMatched: true,
     authAndLimitCalls: 0, streamCancelled: true };
 }
 

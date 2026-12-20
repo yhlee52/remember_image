@@ -17,6 +17,7 @@ async function confirmImages(mode) {
     console.log('가상 GPS와 촬영일이 있는 동일한 합성 JPEG 한 장을 Cloudflare Images로');
     console.log(mode === 'view' ? '감상용 진단에만 최대 1회 전송합니다.' :
       '감상용·썸네일·다운로드용 각 1회, 최대 3회 전송합니다.');
+    if (mode === 'copies') console.log('Images 응답과 EXIF를 제외한 Worker 사본을 구분해 검사합니다.');
     console.log('무료 제공량이 차감되거나 계정 요금이 발생할 수 있습니다. 자동 재시도는 없습니다.');
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) return false;
@@ -24,6 +25,7 @@ async function confirmImages(mode) {
   try {
     if (mode === 'connect') return await input.question('원격 연결 진단에 동의하면 CONNECT 입력 > ') === 'CONNECT';
     if (mode === 'view') return await input.question('감상용 한 건 전송에 동의하면 VIEW 입력 > ') === 'VIEW';
+    if (mode === 'copies') return await input.question('별도 사본 검사와 전송에 동의하면 COPIES 입력 > ') === 'COPIES';
     return await input.question('계정과 무료 잔여량을 확인하고 전송에 동의하면 IMAGES 입력 > ') === 'IMAGES';
   } finally {
     input.close();
@@ -50,13 +52,15 @@ async function verify(mode) {
   const remote = mode !== 'local';
   const checkOnly = mode === 'connect';
   const viewOnly = mode === 'view';
+  const testCopies = mode === 'copies';
   const token = randomBytes(32).toString('hex');
   const report = {
-    phase: { local: 'L', connect: 'R 연결 진단', view: 'R 감상용 진단', images: 'R' }[mode],
+    phase: { local: 'L', connect: 'R 연결 진단', view: 'R 감상용 진단', images: 'R', copies: 'R 별도 사본 검사' }[mode],
     time: new Date().toISOString(), node: process.version,
     binding: '미확인', attempts: 0, reportedTransforms: 0, copies: {},
     billing: remote ? '미확인 · 대시보드 집계 후 확인' : '해당 없음',
   };
+  if (testCopies) report.bindingOutputs = {};
   let step;
   function start(label) {
     step = label;
@@ -67,6 +71,7 @@ async function verify(mode) {
     if (auth) headers.Authorization = 'Bearer ' + auth;
     if (status === 200) {
       if (remote) assert(report.attempts < (viewOnly ? 1 : 3));
+      if (testCopies) headers['X-Probe-Copy'] = 'vp8';
       report.attempts++;
     }
     const res = await fetch(origin + '/probe/' + kind, {
@@ -79,6 +84,7 @@ async function verify(mode) {
       const block = res.headers.get('x-probe-block');
       if (['format', 'unsafe-webp', 'quota', 'transform'].includes(block)) report.block = block;
       if (block === 'unsafe-webp') report.webp = webpDiagnostic(res.headers);
+      if (testCopies && block === 'unsafe-webp') report.bindingOutputs[kind] = { status: '실패', ...report.webp };
       const stage = res.headers.get('x-probe-stage');
       const category = res.headers.get('x-probe-category');
       const code = res.headers.get('x-probe-images-code');
@@ -91,6 +97,15 @@ async function verify(mode) {
     }
     assert.equal(res.status, status);
     assert.equal(calls, status === 200 ? '1' : '0');
+    if (testCopies && status === 200) {
+      const source = res.headers.get('x-probe-copy');
+      assert(source === 'vp8' || source === 'direct');
+      if (source === 'vp8') {
+        const diagnostic = webpDiagnostic(res.headers);
+        assert.equal(diagnostic.issue, 'metadata');
+        report.bindingOutputs[kind] = { status: '실패', ...diagnostic };
+      }
+    }
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
     assert(!res.headers.has('access-control-allow-origin'));
     const bytes = Buffer.from(await res.arrayBuffer());
@@ -129,6 +144,10 @@ async function verify(mode) {
         start('03 · ' + kind);
         const bytes = await request(kind, jpeg);
         report.copies[kind] = (await inspectCopy(bytes, w, h)).result;
+        if (testCopies) {
+          report.copies[kind].source = report.bindingOutputs[kind] ? 'vp8' : 'direct';
+          report.bindingOutputs[kind] ??= { status: '통과', bytes: bytes.length };
+        }
         if (viewOnly) return;
         if (kind === 'thumb') thumb = bytes;
       }
@@ -169,7 +188,7 @@ async function verify(mode) {
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !['local', 'images', 'connect', 'view'].includes(mode)) {
+  if (process.argv.length !== 3 || !['local', 'images', 'connect', 'view', 'copies'].includes(mode)) {
     throw new Error('unsupported arguments');
   }
   if (mode !== 'local' && !await confirmImages(mode)) {
