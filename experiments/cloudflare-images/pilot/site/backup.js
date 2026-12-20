@@ -12,8 +12,9 @@ async function digest(blob) {
 export async function exportBackup(data) {
   const z=await library();
   const dest=new z.BlobWriter('application/zip'), writer=new z.ZipWriter(dest,{level:0});
-  const manifest={version:1,projects:data.projects,albums:data.albums,members:data.members,roles:data.roles,photos:[]};
-  const rows=data.photos.filter(p=>p.state==='visible');
+  const roles=data.roles.map(({member,project,role})=>({member,project,role}));
+  const manifest={version:1,projects:data.projects,albums:data.albums,members:data.members,roles,photos:[]};
+  const rows=data.photos.filter(p=>p.state==='visible' && p.mine);
   for (const [i,p] of rows.entries()) {
     notify(`원본 백업 중 · ${i+1} / ${rows.length}${'장'}`);
     const blob=await (await api('photos/'+p.id+'/original')).blob();

@@ -34,7 +34,7 @@ export async function start(directory, port = 0, cloudTestKey = null) {
   const mainModule = cloudTestKey ? 'cloud.mjs' : 'worker.mjs';
   const className = cloudTestKey ? 'Album' : 'Converter';
   const modules = {};
-  for (const file of [mainModule, 'album.mjs', 'image.mjs', ...(cloudTestKey ? ['library.mjs','metadata.mjs','security.mjs','files.mjs'] : [])]) {
+  for (const file of [mainModule, 'album.mjs', 'image.mjs', ...(cloudTestKey ? ['library.mjs','metadata.mjs','security.mjs','files.mjs','access.mjs','guests.mjs'] : [])]) {
     const code = await readFile(resolve(root, file), 'utf8');
     modules[file] = { type: 'esm', contents: code.replace("from 'exifr'", "from './exifr.mjs'").replace("from 'otpauth'","from './otp.mjs'") };
   }

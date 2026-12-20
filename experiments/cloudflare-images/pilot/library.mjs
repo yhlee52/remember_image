@@ -1,5 +1,7 @@
 import { validDate, validPin } from './metadata.mjs';
 import { jsonBody } from './album.mjs';
+import { identity, authorizeChange,visibleLibrary } from './access.mjs';
+import { roster } from './guests.mjs';
 
 const maxCapacity = 4_800_000_000;
 const defaults = { nickname: '운영자', capacity: maxCapacity, maximum: 30, fileLimit: 20, warnings: [70,85,95], spaceVersion:1 };
@@ -102,22 +104,23 @@ export class Library {
     if (project.archived || album.archived) fail(409);
     return project;
   }
-  attach(id, album, auto) {
+  attach(id, album, auto, user) {
     const project = this.activeAlbum(album);
-    this.put('photo', id, detail(album,auto,project.scope));
+    this.put('photo', id, {...detail(album,auto,project.scope),author:identity(this,user)});
   }
-  overview() {
+  overview(user) {
     const prefs = this.settings();
     const {used, photos} = this.store.list();
     const byId = new Map(this.all('photo').map(d => [d.id,d]));
     const reserved = this.store.reserved || 0;
-    return {
+    return visibleLibrary(this,user,{
+      ...(!user?roster(this):{}),
       prefs, used, reserved, space:this.space(prefs.capacity), secondFactor: !!this.get('security','factor'),
       projects: this.all('project'), albums: this.all('album'),
       members: this.all('member'), roles: this.all('role'),
       photos: photos.map(p => ({ ...byId.get(p.id), ...p })).filter(p => p.album),
       warning: prefs.warnings.filter(n => (used+reserved)*100 >= n*prefs.capacity).at(-1) || 0,
-    };
+    });
   }
   clearCover(photo, id) {
     const a = this.require('album',photo.album);
@@ -157,6 +160,17 @@ export class Library {
       this.put('photo',d.id,{ ...d,published:0 });
       return;
     }
+    if (cmd.action==='correct') {
+      if (!d.published || typeof cmd.date!=='string' || !validDate(cmd.date)) fail();
+      const next={...d,date:cmd.date};
+      if(d.scope==='exact') {
+        if (cmd.pin!==null && !validPin(cmd.pin)) fail();
+        next.pin=cmd.pin;
+        next.place=text(cmd.place,120);
+      }
+      this.put('photo',d.id,next);
+      return;
+    }
     const { date, pin } = cmd;
     if (date !== null && (typeof date !== 'string' || !validDate(date))) fail();
     if (pin !== 'auto' && pin !== null && !validPin(pin)) fail();
@@ -186,11 +200,12 @@ export class Library {
     if (!a.published && !selected.has(cmd.cover)) fail();
     this.put('album',a.id,{ ...a, published:a.published || now,cover:a.published ? a.cover : cmd.cover });
   }
-  command(c) {
+  command(c,user) {
     if (!c || typeof c !== 'object') fail();
+    authorizeChange(this,user,c);
     const { action, id, version } = c;
     if (id && !Number.isInteger(version)) fail(409);
-    if (action === 'photo' || action === 'unpublish') return this.editPhoto(c);
+    if (['photo','correct','unpublish'].includes(action)) return this.editPhoto(c);
     if (action === 'publish') return this.publish(c);
     if (action === 'purge') {
       this.require('photo',id,version);
@@ -225,6 +240,8 @@ export class Library {
       if (id) this.require('member',id,version);
       const key = id || crypto.randomUUID();
       const name = text(c.name,30,true), email = text(c.email,160).toLowerCase();
+      if (id && this.get('account',id) && this.require('member',id).email!==email) fail(409);
+      if (id && this.require('member',id).email!==email) this.cancelInvites(id);
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail();
       if (this.all('member').some(m => m.id !== key && ((email && m.email===email) || m.name===name))) fail(409);
       this.put('member',key,{name,email});
@@ -232,6 +249,9 @@ export class Library {
     }
     if (action === 'forget') {
       this.require('member',id,version);
+      this.cancelInvites(id);
+      this.remove('account',id);
+      this.sql.exec("DELETE FROM records WHERE kind='guestSession' AND json_extract(data,'$.member')=?",id);
       for (const role of this.all('role')) if (role.member === id) this.remove('role',role.id);
       this.remove('member',id);
       return;
@@ -242,8 +262,9 @@ export class Library {
       const key = c.project + '/' + c.member;
       const old = this.get('role',key);
       if ((old?.version ?? 0) !== version) fail(409);
+      if (old?.role!==c.role) this.cancelInvites(c.member,c.project);
       if (c.role === 'none') this.remove('role',key);
-      else this.put('role',key,{project:c.project,member:c.member,role:oneOf(c.role,['admin','editor','viewer'])});
+      else this.put('role',key,{project:c.project,member:c.member,role:oneOf(c.role,['admin','editor','viewer']),granted:!!old?.granted});
       return;
     }
     if (action === 'project' || action === 'album') {
@@ -255,6 +276,7 @@ export class Library {
         if (c.quota!==undefined) item.quota=quota(c.quota);
       }
       else {
+        if(!id) item.author=identity(this,user);
         item.project ||= this.require('project',c.project).id;
         if (this.require('project',item.project).archived) fail(409);
         item.published ||= 0;
@@ -272,18 +294,27 @@ export class Library {
     if (action === 'archive') {
       const kind = oneOf(c.kind,['project','album']);
       const item = this.require(kind,id,version);
+      if (kind==='project') this.cancelInvites(null,id);
       this.put(kind,id,{ ...item, archived: !item.archived });
       return;
     }
     fail();
   }
-  async fetch(req) {
+  cancelInvites(member,project) {
+    for (const i of this.all('invite')) {
+      if ((!member||i.member===member) && (!project||i.project===project)) this.remove('invite',i.id);
+    }
+  }
+  async fetch(req,user) {
     if (req.method === 'GET') {
-      return Response.json(this.overview());
+      return Response.json(this.overview(user));
     }
     const payload = await jsonBody(req,110000);
-    if (payload?.action==='purge') await this.store.schedule(true);
-    const id = this.store.atomic(() => this.command(payload));
+    if (payload?.action==='purge') {
+      authorizeChange(this,user,payload);
+      await this.store.schedule(true);
+    }
+    const id = this.store.atomic(() => this.command(payload,user));
     return Response.json({id});
   }
 }

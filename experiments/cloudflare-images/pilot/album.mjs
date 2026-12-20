@@ -33,19 +33,21 @@ export async function jsonBody(req,limit) {
   catch { fail(400); }
 }
 
-async function upload(req, store) {
+async function upload(req, store,user) {
   const key = req.headers.get('x-upload-id');
   if (!/^[a-f0-9-]{36}$/.test(key ?? '')) fail(400);
   const album = req.headers.get('X-Album');
   if (store.reserve && !album) fail(400);
+  store.uploadAccess?.(album,user);
   const original = await readBytes(req,20_000_000);
   const sha = await digest(original);
   const old = await store.find(key);
   if (old) {
+    store.fileAccess?.(old.id,'retry',user);
     if (old.digest !== sha || old.state !== 'visible' || (old.album && old.album !== album)) fail(409);
     return Response.json({ id: old.id });
   }
-  store.reserve?.(album, original.byteLength);
+  store.reserve?.(album, original.byteLength,user);
   const id = crypto.randomUUID();
   const copies = await store.convert(id, original);
   if (copies.error) return new Response(null, {
@@ -53,16 +55,21 @@ async function upload(req, store) {
   });
   const { view, thumb, format } = copies;
   const bytes = original.byteLength + view.length + thumb.length;
-  const status = await store.save({ id, key, sha, bytes, format, original, view, thumb, album });
+  const status = await store.save({ id, key, sha, bytes, format, original, view, thumb, album,user });
   if (status !== 201) fail(status);
   return Response.json({ id }, { status });
 }
 
-export async function albumRequest(req, store) {
-  const path = new URL(req.url).pathname;
+export async function albumRequest(req, store,user) {
+  const path = new URL(req.url).pathname.replace(/^\/api\/guest\//,'/api/');
   const post = req.method === 'POST';
   if (path === '/api/photos') {
-    if (post) return upload(req, store);
+    if (post) return upload(req, store,user);
+    if (user) fail(403);
+    if (store.library) {
+      const {photos,used,warning,prefs}=store.library.overview();
+      return Response.json({photos,used,warning,capacity:prefs.capacity});
+    }
     const { photos, used } = await store.list();
     const capacity = store.capacity;
     const warning = [95, 85, 70].find(n => used * 100 >= capacity * n) ?? 0;
@@ -71,6 +78,7 @@ export async function albumRequest(req, store) {
   const match = /^\/api\/photos\/([a-f0-9-]{36})\/(thumb|view|original|trash|restore)$/.exec(path);
   if (!match) fail(404);
   const [, id, kind] = match;
+  store.fileAccess?.(id,kind,user);
   if (post && (kind === 'trash' || kind === 'restore')) {
     const trash = kind === 'trash';
     if (!await store.move(id, trash ? 'visible' : 'trash', trash ? 'trash' : 'visible')) fail(404);
@@ -80,6 +88,7 @@ export async function albumRequest(req, store) {
   const row = await store.status(id);
   if (!row || (row.state === 'trash' && kind !== 'thumb')) fail(404);
   const body = await store.read(id, kind);
+  store.fileAccess?.(id,kind,user);
   if (!body) fail(404);
   return new Response(body, { headers: kind === 'original' ? {
     'content-type': 'application/octet-stream',

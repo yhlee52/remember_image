@@ -42,7 +42,11 @@ export const btn = (act,t,k='',cls='',id='') => `<button type="button" data-act=
 export const tool = (act,k,t,id='') => `<button type="button" class="plain small" aria-label="${esc(t)}" title="${esc(t)}" data-act="${act}" data-id="${esc(id)}">${icon(k)}</button>`;
 export const picture = p => `<img data-photo="${p.id}" alt="${esc(p.caption||p.place||titleOf(dateOf(p)))}">`;
 const messages = {
-  400:'입력값과 사진 형식을 확인해 주세요.',401:'접속키를 확인해 주세요.',403:'앨범 주소를 다시 열어 주세요.',
+  400:'입력값과 사진 형식을 확인해 주세요.',401:'접속키를 확인해 주세요.',403:'이 작업에 필요한 권한이 없습니다. 새로고침해 주세요.',
+  'approval-code':'지인에게 받은 6자리 확인번호를 다시 확인하세요.',
+  'sign-in':'승인 여부와 이메일, 비밀번호를 확인하세요.',
+  'expired':'사용했거나 만료된 초대입니다. 초대한 분에게 새 링크를 요청하세요.',
+  'invite-account':'초대에 등록된 주소를 확인하세요. 기존 회원은 같은 멤버 이름으로 초대를 받아야 합니다.',
   404:'대상이 사라졌습니다. 새로고침해 주세요.',409:'다른 변경과 겹쳤습니다. 새로고침 후 다시 시도하세요.',
   410:'복원 기한이 지났습니다.',413:'한 장의 파일 크기 한도를 초과했습니다.',
   422:'사진을 읽을 수 없습니다.',507:'저장 공간이 부족합니다. 휴지통도 용량에 포함됩니다.',
@@ -59,22 +63,29 @@ const messages = {
 };
 let key = sessionStorage.getItem('pilot');
 export function setKey(value) { key=value; }
+let guest=false;
+export function guestMode(value) { guest=value; }
 export async function api(route, {json, body, signal, headers={}}={}) {
   if (json) {
     headers['Content-Type']='application/json';
     body=JSON.stringify(json);
   }
-  const res=await fetch('/api/'+route,{ method:body===undefined?'GET':'POST',body,signal,
-    headers:{ ...headers, Authorization:'Bearer '+key, 'X-Session':sessionStorage.getItem('session')||'' }, cache:'no-store',redirect:'error' });
+  const auth=route==='guest/auth';
+  const owner=!auth&&!guest;
+  const res=await fetch('/api/'+(guest&&!auth?'guest/':'')+route,{ method:body===undefined?'GET':'POST',body,signal,
+    headers:owner?{ ...headers, Authorization:'Bearer '+key, 'X-Session':sessionStorage.getItem('session')||'' }:headers,
+    cache:'no-store',redirect:'error' });
   if (!res.ok) {
     if (res.status===428) {
       sessionStorage.removeItem('session');
       if (!$('shell').hidden) location.reload();
       else $('otp-label').hidden=false;
     }
-    if (res.status===401) {
-      sessionStorage.removeItem('pilot');
+    if (res.status===401 && !auth) {
+      if(guest) localStorage.removeItem('member');
+      else sessionStorage.removeItem('pilot');
       if (!$('shell').hidden) location.reload();
+      if(guest) throw Error('멤버 로그인이 만료되었습니다. 다시 로그인하세요.');
     }
     if(route==='security' && res.status===403) throw Error('인증 코드가 만료되었거나 일치하지 않습니다. 새 코드를 입력하세요.');
     const code=res.headers.get('X-Photo-Error') || res.status;
@@ -91,7 +102,7 @@ export async function security(action,code='') {
 export const send = async json => (await api('library',{json})).json();
 export async function load() {
   const d=await (await api('library')).json();
-  sessionStorage.setItem('pilot',key);
+  if (!guest) sessionStorage.setItem('pilot',key);
   return d;
 }
 let timer;

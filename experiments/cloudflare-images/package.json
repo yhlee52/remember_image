@@ -9,7 +9,7 @@
   "scripts": {
     "prepare:site": "node pilot/prepare.mjs",
     "pilot": "node pilot/local.mjs",
-    "verify:pilot": "node --test pilot/pilot.test.mjs",
+    "verify:pilot": "node --test pilot/pilot.test.mjs pilot/guest.test.mjs",
     "typecheck": "tsc --noEmit",
     "verify:local": "npm run typecheck && node verify.mjs local",
     "verify:flow:local": "npm run typecheck && node verify-flow.mjs",

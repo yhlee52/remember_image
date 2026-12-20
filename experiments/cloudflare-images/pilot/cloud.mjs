@@ -5,6 +5,8 @@ import { Library } from './library.mjs';
 import { metadata } from './metadata.mjs';
 import { guard } from './security.mjs';
 import { fileRequest,readChunks,selectStore } from './files.mjs';
+import { fileAccess,albumAccess } from './access.mjs';
+import { invitations,guestAuth,guestUser } from './guests.mjs';
 
 // A new, private workspace. Never take the object name from the browser.
 const workspace = 'personal-projects-v1';
@@ -33,7 +35,13 @@ export class Album extends DurableObject {
 
   atomic(fn) { return this.ctx.storage.transactionSync(fn); }
   get capacity() { return this.library.settings().capacity; }
-  reserve(album,size) {
+  uploadAccess(album,user) {
+    albumAccess(this.library,user,album,true);
+    this.library.activeAlbum(album);
+  }
+  fileAccess(id,kind,user) { fileAccess(this.library,user,id,kind); }
+  reserve(album,size,user) {
+    this.uploadAccess(album,user);
     const project=this.library.activeAlbum(album);
     const prefs = this.library.settings();
     if (size > prefs.fileLimit * 1_000_000) throw new Response(null,{status:413});
@@ -67,14 +75,23 @@ export class Album extends DurableObject {
   }
   async fetch(req) {
     if (!this.catalog) return handle(()=>fileRequest(this.ctx,req));
-    const denied = await guard(req,this.library);
-    if (denied) return denied;
-    const path = new URL(req.url).pathname;
-    if (path === '/api/library') return handle(() => this.library.fetch(req));
+    let path = new URL(req.url).pathname;
+    let user;
+    if (path.startsWith('/api/guest/')) {
+      if (path==='/api/guest/auth') return handle(()=>guestAuth(req,this.library));
+      user=guestUser(req,this.library);
+      if (!user) return new Response(null,{status:401});
+      path=path.replace('/api/guest/','/api/');
+    } else {
+      const denied = await guard(req,this.library);
+      if (denied) return denied;
+      if (path==='/api/invites') return handle(()=>invitations(req,this.library));
+    }
+    if (path === '/api/library') return handle(() => this.library.fetch(req,user));
     const upload = req.method === 'POST' && path === '/api/photos';
     if (upload && this.uploading) return new Response(null, { status: 409 });
     if (upload) this.uploading = true;
-    try { return await handle(() => albumRequest(req, this)); }
+    try { return await handle(() => albumRequest(req, this,user)); }
     finally { if (upload) {
       this.uploading = false;
       this.reserved = 0;
@@ -91,8 +108,9 @@ export class Album extends DurableObject {
   used() {
     return this.sql.exec('SELECT COALESCE(SUM(bytes),0) AS total FROM photos').one().total;
   }
-  async save({ id, key, sha, bytes, format, original, view, thumb, album }) {
+  async save({ id, key, sha, bytes, format, original, view, thumb, album,user }) {
     const auto = await metadata(original);
+    this.uploadAccess(album,user);
     this.reserved=bytes;
     this.library.checkSpace(this.capacity,true);
     const sizes=new Map(this.sql.exec('SELECT slot,SUM(bytes) AS total FROM routes GROUP BY slot')
@@ -109,7 +127,8 @@ export class Album extends DurableObject {
     if (original.byteLength > this.library.settings().fileLimit * 1_000_000) return 413;
     this.library.checkSpace(this.capacity,true);
     this.atomic(() => {
-      this.library.attach(id,album,auto);
+      this.uploadAccess(album,user);
+      this.library.attach(id,album,auto,user);
       this.sql.exec("INSERT INTO photos VALUES (?,?,?,?,?,?,'visible')", id, key, sha, Date.now(), bytes, format);
     });
     return 201;
@@ -140,6 +159,7 @@ export class Album extends DurableObject {
 export default entry(
   async (req, env, url) => {
     if (url.protocol !== 'https:' || url.hostname !== env.ALBUM_HOST || !env.OPERATOR_HASH) return false;
+    if (url.pathname.startsWith('/api/guest/')) return true;
     const key = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.get('authorization') ?? '')?.[1];
     return !!key && await digest(new TextEncoder().encode(key)) === env.OPERATOR_HASH;
   },

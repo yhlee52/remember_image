@@ -49,10 +49,19 @@ header{border-bottom:1px solid var(--line);background:white;position:sticky;top:
 #identity,#logout{width:44px;padding:0;flex:none}
 #identity{border-radius:50%;color:var(--teal);background:#dff1eb;border:none}
 #logout{border:none;color:var(--muted)}
-#login{width:min(400px,89%);text-align:center;margin:clamp(48px,12vh,120px) auto}
-#login h1{margin:18px 0 5px}
-#login label{text-align:left;margin:32px 0 14px}
-#login input,#login button{min-height:52px;width:100%}
+#login-panel form{width:min(400px,89%);text-align:center;margin:clamp(26px,7vh,90px) auto}
+#login-panel h1{margin:16px 0 8px}
+#login-panel label{text-align:left;margin:20px 0 14px}
+#login-panel input,#login-panel button{min-height:48px;width:100%}
+.switch{display:inline-block;padding:18px;text-underline-offset:4px}
+#proof{border-radius:16px;background:var(--pale);padding:14px;margin:16px 0}
+#proof-number{display:block;letter-spacing:.14em;font-size:30px;color:var(--teal)}
+#invite-link{font-size:14px;font-family:monospace;word-break:break-all;resize:none}
+.person .actions{gap:5px}
+.person .actions button{font-size:14px}
+.invite-help{margin-top:14px}
+#notice{pointer-events:none}
+.person.pending{padding:16px;background:var(--pale);border-radius:12px;margin-top:12px}
 #shell{display:grid;grid-template-columns:252px minmax(0,1fr)}
 #shell.onboard{display:block;max-width:1000px}
 .welcome{display:flex;align-items:center;flex-direction:column;text-align:center;margin:clamp(16px,7vh,88px) auto}
