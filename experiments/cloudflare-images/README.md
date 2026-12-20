@@ -38,6 +38,8 @@ npm run verify:local
 
 ## 2. R은 본인이 전송할 때만 실행
 
+**연결 전 확인** · [원격 바인딩](https://developers.cloudflare.com/workers/local-development/#remote-bindings)은 Wrangler가 Cloudflare에 임시 연결을 만든다. 이 프로젝트의 Wrangler 4.176.0은 연결에 필요한 `workers.dev` 하위 도메인이 계정에 없으면 자동 등록을 시도할 수 있다. 이 동작은 연결 진단에도 해당한다. 원치 않으면 확인 문구를 입력하지 않는다. 개인 도메인이나 존을 추가할 필요는 없다.
+
 1. 먼저 L을 통과한다. [Cloudflare 대시보드](https://dash.cloudflare.com/)에서 대상 계정, Workers·Images의 무료 상태와 남은 제공량을 확인한다. [Images 사용량](https://developers.cloudflare.com/images/pricing/)이 반영될 수 있다. 결제, 카드 등록, 유료 활성화가 필요하거나 계정이 불분명하면 중단한다.
 2. L과 같은 폴더에서 아래 명령을 한 줄씩 실행한다. 로그인은 본인 브라우저에서 승인한다. `whoami`가 표시하는 계정을 본인 PC에서만 확인한다. 비밀번호, 토큰, 일회용 코드, 인증 링크, 로그인 화면이나 계정 출력은 공유하지 않는다.
 
@@ -88,13 +90,21 @@ macOS / Linux에서는 같은 순서로 `npx wrangler login`, `npx wrangler whoa
 | 04 | L 통과 | 20,000,000바이트 200, 20,000,001바이트는 길이 유무와 관계없이 413 |
 | 05 | L 통과 | 위장·손상·연결된 JPEG 거부, 모의 변환 오류 3건 및 위험 출력 9건 차단 |
 | 06 | L 통과 | 작은 사진 240 × 160 유지, 회전 후 320 × 480과 네 모서리 일치 |
-| 07 | R 미실행 | 본인 로그인과 전송 확인 대기. 실제 변환·사용량·요금 미확인 |
+| 07 | R 시작 실패 · 변환 미실행 | 첫 시도에서 기동 확인 전 종료. 변환 요청 0회, 바인딩·원인·요금 미확인 |
 | 08 | R 후속 미실행 | 첫 R 통과와 별도 표본 준비 대기 |
 | 09 | E 미실행 | 배포 승인 전. CPU·외부 접근 차단 미확인 |
 
 원본은 명세와 같은 2,074,770바이트다. Linux 예비값 `b9f61a6a11fd2871862e805d832bd51dfbc6b8705b5992e5f4152e901541e644`와 Windows 관측값 `1acf94136c91156087495a48fc0f31e66ae516b3bcf02a6c7b9f5d23a84f83a8`은 다르다. `matchesReference: false`는 바이트 비교 불일치다. 원인은 미확인이며 같은 생성 조건으로 비교했다.
 
 ## 4. 실패 대응과 정리
+
+### R에서 서버 시작 단계가 실패한 경우
+
+사진 전송을 재시도하기 전에 같은 폴더에서 `npm.cmd run check:images`를 실행한다. macOS / Linux에서는 `npm run check:images`를 쓴다. 위 원격 연결 동작에 동의할 때만 `CONNECT`를 입력한다. 검사기는 합성 사진 생성과 HTTP 변환 요청을 건너뛰고 Wrangler의 기동 신호와 IMAGES 연결 모드만 확인한 뒤 종료한다. 진단이 통과해도 실제 변환 성공 여부는 미확인이다.
+
+`results/connect-숫자.json`의 `status`, `binding`과 실패 시 표시되는 `reason`, `wranglerExit`, `cloudflareCode`를 확인한다. 숫자 오류 코드가 없는 경우도 있다. 계정 정보가 섞일 수 있는 Wrangler 출력 원문은 저장하지 않는다. 같은 오류가 계속되면 재시도를 멈추고 진단 결과를 확인한다.
+
+### 공통 점검
 
 - 명령을 찾지 못하면 PowerShell을 다시 열고 `node --version`, `npm.cmd --version`을 확인한다. 모듈 오류가 나면 이 폴더에서 `npm.cmd ci`를 실행한다. 버전 확인은 `npm.cmd ls --depth=0`으로 한다.
 - 포트 충돌 시 기존 서버로 요청하지 않고 끝난다. `Get-NetTCPConnection -LocalPort 18733,19733 -ErrorAction SilentlyContinue`로 확인한다. 본인이 시작한 중복 검사만 닫는다. 실험 폴더에 별도 `.env`, `.dev.vars` 파일을 두지 않는다.

@@ -8,23 +8,32 @@ import {
   checkGuards, checkInputs, checkLimit, checkOrientation, hash, inspectCopy, inspectFixture, localSamples,
 } from './checks.mjs';
 
-async function confirmImages() {
-  console.log('R · Worker는 PC에서 실행합니다. 가상 GPS와 촬영일이 있는 동일한 합성 JPEG 한 장을');
-  console.log('Cloudflare Images로 감상용·썸네일·다운로드용 각 1회, 최대 3회 전송합니다.');
-  console.log('무료 제공량이 차감되거나 계정 요금이 발생할 수 있습니다. 자동 재시도는 없습니다.');
+async function confirmImages(checkOnly) {
+  console.log('Wrangler가 Cloudflare 원격 연결을 시작합니다. 계정에 workers.dev 하위 도메인이');
+  console.log('없으면 Wrangler가 자동 등록을 시도할 수 있습니다. 공개 배포는 하지 않습니다.');
+  if (checkOnly) {
+    console.log('R 연결 진단만 실행합니다. 사진 생성·전송 및 변환 요청은 0회입니다.');
+  } else {
+    console.log('가상 GPS와 촬영일이 있는 동일한 합성 JPEG 한 장을 Cloudflare Images로');
+    console.log('감상용·썸네일·다운로드용 각 1회, 최대 3회 전송합니다.');
+    console.log('무료 제공량이 차감되거나 계정 요금이 발생할 수 있습니다. 자동 재시도는 없습니다.');
+  }
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI) return false;
   const input = createInterface({ input: process.stdin, output: process.stdout });
   try {
+    if (checkOnly) return await input.question('원격 연결 진단에 동의하면 CONNECT 입력 > ') === 'CONNECT';
     return await input.question('계정과 무료 잔여량을 확인하고 전송에 동의하면 IMAGES 입력 > ') === 'IMAGES';
   } finally {
     input.close();
   }
 }
 
-async function verify(remote) {
+async function verify(mode) {
+  const remote = mode !== 'local';
+  const checkOnly = mode === 'connect';
   const token = randomBytes(32).toString('hex');
   const report = {
-    phase: remote ? 'R' : 'L', time: new Date().toISOString(), node: process.version,
+    phase: checkOnly ? 'R 연결 진단' : remote ? 'R' : 'L', time: new Date().toISOString(), node: process.version,
     binding: '미확인', attempts: 0, reportedTransforms: 0, copies: {},
     billing: remote ? '미확인 · 대시보드 집계 후 확인' : '해당 없음',
   };
@@ -65,15 +74,19 @@ async function verify(remote) {
       start('01 · Wrangler 번들 검사 (--dry-run)');
       await bundle();
     }
-    start('03 · 합성 원본 검사');
-    const jpeg = await makePhoto();
-    report.fixture = await inspectFixture(jpeg);
-    const samples = remote ? {} : await localSamples(jpeg);
-    const hashes = [report.fixture.sha256, ...Object.values(samples).map(hash)].join(',');
+    let jpeg, samples, hashes = 'none';
+    if (!checkOnly) {
+      start('03 · 합성 원본 검사');
+      jpeg = await makePhoto();
+      report.fixture = await inspectFixture(jpeg);
+      samples = remote ? {} : await localSamples(jpeg);
+      hashes = [report.fixture.sha256, ...Object.values(samples).map(hash)].join(',');
+    }
     start('서버 시작 · 포트 18733/19733 및 IMAGES 연결 확인');
-    await withWorker(remote, token, hashes, async mode => {
-      report.binding = 'env.IMAGES Images ' + mode;
+    await withWorker(remote, token, hashes, async bindingMode => {
+      report.binding = 'env.IMAGES Images ' + bindingMode;
       console.log(report.binding);
+      if (checkOnly) return;
       start('02 · 인증 누락 및 오류');
       // Empty bodies in R keep even a faulty auth guard from submitting an image.
       const body = remote ? undefined : jpeg;
@@ -105,6 +118,10 @@ async function verify(remote) {
   } catch (error) {
     report.status = '실패';
     report.failedStep = step;
+    if (error.diagnostic) Object.assign(report, error.diagnostic);
+    if (error.message === 'startup timeout') report.reason = 'Wrangler 시작 시간 60초 초과';
+    if (error.message === 'wrong port') report.reason = 'Wrangler가 다른 주소 또는 포트에서 시작됨';
+    if (['EACCES', 'EPERM'].includes(error.code)) report.reason = '로컬 접근 권한 오류';
     if (error.code === 'EADDRINUSE') report.reason = '포트 사용 중';
     if (error.message === 'binding unconfirmed') {
       report.status = '미확인';
@@ -115,21 +132,21 @@ async function verify(remote) {
   }
   console.log(JSON.stringify(report, null, 2));
   await mkdir('results', { recursive: true });
-  const name = remote ? 'images-' + Date.now() : 'local';
+  const name = remote ? mode + '-' + Date.now() : 'local';
   await writeFile('results/' + name + '.json', JSON.stringify(report, null, 2) + '\n');
 }
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !['local', 'images'].includes(mode)) {
+  if (process.argv.length !== 3 || !['local', 'images', 'connect'].includes(mode)) {
     throw new Error('unsupported arguments');
   }
-  if (mode === 'images' && !await confirmImages()) {
+  if (mode !== 'local' && !await confirmImages(mode === 'connect')) {
     console.log('R 미실행 · 전송 없음');
     process.exitCode = 1;
     return;
   }
-  await verify(mode === 'images');
+  await verify(mode);
 }
 
 main().catch(() => {

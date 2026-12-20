@@ -42,6 +42,28 @@ export async function checkPorts() {
   }
 }
 
+// Only static descriptions and numeric error codes may leave this function.
+// Wrangler can print account IDs, credential links and local paths on failure.
+export function startupFailure(output, exitCode) {
+  const log = stripVTControlCharacters(output);
+  const code = log.match(/\[code:\s*(\d{4,6})\]/i)?.[1];
+  const reasons = [
+    [/EADDRINUSE|address already in use|port .* in use/i, 'Wrangler 포트 사용 중'],
+    [/workers\.dev subdomain|\[code:\s*10063\]/i, 'workers.dev 하위 도메인 확인 필요'],
+    [/specify an account ID|no account id found|multiple accounts/i, 'Cloudflare 대상 계정 선택 필요'],
+    [/could not be authenticated|authentication error|not logged in|wrangler login|CLOUDFLARE_API_TOKEN|\[code:\s*(9106|10000|10405)\]/i, 'Wrangler 인증 또는 권한 확인 필요'],
+    [/certificate|CERT_|TLS handshake/i, 'TLS 인증서 확인 실패'],
+    [/ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|fetch failed|network error/i, '네트워크 또는 DNS 연결 실패'],
+    [/permission denied|access is denied|EPERM|EACCES/i, '로컬 접근 권한 오류'],
+    [/build failed|could not resolve/i, 'Worker 번들 생성 실패'],
+    [/remote proxy session|remote preview session|edge-preview/i, 'Cloudflare 원격 세션 시작 실패'],
+    [/miniflare|workerd runtime/i, '로컬 Worker 실행 환경 오류'],
+    [/Establishing remote connection/i, '원격 연결 중 Wrangler 종료'],
+  ];
+  const reason = reasons.find(([pattern]) => pattern.test(log))?.[1] ?? '시작 완료 전 Wrangler 종료';
+  return { reason, wranglerExit: exitCode, cloudflareCode: code };
+}
+
 export async function withWorker(remote, token, hashes, run) {
   if (existsSync('.dev.vars') || existsSync('.env')) throw new Error('unexpected env file');
   await checkPorts();
@@ -66,10 +88,18 @@ export async function withWorker(remote, token, hashes, run) {
     await new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(new Error('startup timeout')), 60_000);
       child.once('error', reject);
-      child.once('exit', () => reject(new Error('startup failed')));
+      // 'close' waits for the last stderr bytes, unlike 'exit'.
+      child.once('close', code => {
+        const error = new Error('startup failed');
+        error.diagnostic = startupFailure(startup, code);
+        reject(error);
+      });
       child.on('message', message => {
-        const info = typeof message === 'string' ? JSON.parse(message) : message;
-        if (info.event !== 'DEV_SERVER_READY') return;
+        let info = message;
+        if (typeof message === 'string') {
+          try { info = JSON.parse(message); } catch { return; }
+        }
+        if (info?.event !== 'DEV_SERVER_READY') return;
         if (info.ip !== host || info.port !== port) return reject(new Error('wrong port'));
         resolve();
       });
